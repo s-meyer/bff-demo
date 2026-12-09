@@ -1,0 +1,68 @@
+# Lokales BFF-Beispiel. Alle Passwörter und Schlüssel hier sind NUR für die lokale Entwicklung.
+#
+# Erreichbar vom Host aus sind nur:
+#   - web      http://localhost:8100  (SPA + BFF, entspricht "external ingress" in ACA)
+#   - keycloak http://localhost:8180  (Identity Provider, in Azure später Entra ID)
+# api und postgres haben bewusst keine Ports nach außen (entspricht "internal ingress").
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Browser und Tokens sehen immer http://localhost:8180 (Issuer).
+      # Container sprechen Keycloak intern über http://keycloak:8180 an.
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_PORT: "8180"
+    volumes:
+      - ./keycloak/realm-demo.json:/opt/keycloak/data/import/realm-demo.json:ro
+    ports:
+      - "8180:8180"
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: bff
+      POSTGRES_PASSWORD: bff
+      POSTGRES_DB: bff
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bff -d bff"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./api
+    environment:
+      OIDC_ISSUER: http://localhost:8180/realms/demo
+      OIDC_JWKS_URL: http://keycloak:8180/realms/demo/protocol/openid-connect/certs
+      API_AUDIENCE: demo-api
+
+  web:
+    build: ./web
+    environment:
+      PUBLIC_URL: http://localhost:8100
+      OIDC_ISSUER: http://localhost:8180/realms/demo
+      OIDC_PUBLIC_BASE: http://localhost:8180/realms/demo
+      OIDC_INTERNAL_BASE: http://keycloak:8180/realms/demo
+      OIDC_CLIENT_ID: demo-bff
+      OIDC_CLIENT_SECRET: demo-bff-secret
+      API_BASE_URL: http://api:8000
+      DATABASE_URL: postgresql://bff:bff@postgres:5432/bff
+      # Fernet-Schlüssel zum Verschlüsseln der Tokens in Postgres (in Azure: Key Vault).
+      TOKEN_ENCRYPTION_KEY: GUsaiaNppJIYpxGAwZdaM8OP9D2MwXGYlp7jU2CHpio=
+      # Lokal über http. In ACA (https) auf "true" setzen -> Cookie-Präfix __Host-.
+      COOKIE_SECURE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    ports:
+      - "8100:8000"
