@@ -43,8 +43,8 @@ def current_user(
             issuer=ISSUER,
             options={"require": ["exp", "iat", "iss", "aud"]},
         )
-    except jwt.PyJWTError:
-        raise unauthorized
+    except jwt.PyJWTError as exc:
+        raise unauthorized from exc
 
 
 User = Annotated[dict, Depends(current_user)]

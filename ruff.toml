@@ -1,0 +1,21 @@
+# Gemeinsame ruff-Konfiguration für api/ und web/bff/.
+target-version = "py313"
+line-length = 100
+extend-exclude = ["web/spa"]
+
+[lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "S",        # bandit (Sicherheit)
+    "ASYNC",    # async-Fallstricke
+    "SIM",      # Vereinfachungen
+    "FAST",     # FastAPI
+    "RUF",      # ruff-eigene Regeln
+]
+
+[format]
+quote-style = "double"
