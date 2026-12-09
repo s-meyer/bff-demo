@@ -1,7 +1,7 @@
-"""OpenID Connect: Authorization Code Flow mit PKCE als Confidential Client.
+"""OpenID Connect: authorization code flow with PKCE as a confidential client.
 
-Bewusst ohne Auth-Framework geschrieben, damit jeder Schritt sichtbar ist.
-Für Entra ID würde man hier typischerweise MSAL Python verwenden.
+Deliberately written without an auth framework so that every step is visible.
+For Entra ID you would typically use MSAL Python here.
 """
 
 import base64
@@ -49,11 +49,11 @@ def build_logout_url(s: Settings, id_token: str | None) -> str:
 
 
 async def _token_request(http: httpx.AsyncClient, s: Settings, data: dict) -> dict:
-    # Client-Authentifizierung mit Secret (lokal). In Azure: Zertifikat oder
-    # Managed Identity über eine Federated Identity Credential.
+    # Client authentication with a secret (local). In Azure: a certificate or a
+    # managed identity via a federated identity credential.
     resp = await http.post(s.token_url, data=data, auth=(s.client_id, s.client_secret))
     if resp.status_code != 200:
-        raise OidcError(f"Token-Endpunkt antwortet {resp.status_code}: {resp.text[:200]}")
+        raise OidcError(f"Token endpoint returned {resp.status_code}: {resp.text[:200]}")
     body = resp.json()
     return {
         "access_token": body["access_token"],
@@ -78,11 +78,11 @@ async def exchange_code(http: httpx.AsyncClient, s: Settings, code: str, verifie
 
 async def refresh_tokens(http: httpx.AsyncClient, s: Settings, tokens: dict) -> dict:
     if not tokens.get("refresh_token"):
-        raise OidcError("Kein Refresh Token vorhanden")
+        raise OidcError("No refresh token available")
     fresh = await _token_request(
         http, s, {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
     )
-    # Manche IdPs liefern beim Refresh kein neues Refresh- oder ID-Token.
+    # Some IdPs do not return a new refresh or ID token on refresh.
     fresh["refresh_token"] = fresh["refresh_token"] or tokens["refresh_token"]
     fresh["id_token"] = fresh["id_token"] or tokens.get("id_token")
     return fresh
@@ -99,5 +99,5 @@ def validate_id_token(s: Settings, jwks: jwt.PyJWKClient, id_token: str, nonce: 
         options={"require": ["exp", "iat", "sub"]},
     )
     if not secrets.compare_digest(claims.get("nonce", ""), nonce):
-        raise OidcError("Nonce stimmt nicht")
+        raise OidcError("Nonce mismatch")
     return claims

@@ -31,7 +31,7 @@
     event.preventDefault();
     const title = newTitle.trim();
     if (!title) {
-      error = 'Bitte einen Titel eingeben';
+      error = 'Please enter a title';
       return;
     }
     await run(async () => {
@@ -49,42 +49,42 @@
 </script>
 
 <main>
-  <h1>BFF-Demo</h1>
+  <h1>BFF Demo</h1>
 
   {#if loading}
-    <p>Lade …</p>
+    <p>Loading…</p>
   {:else if !user}
-    <p>Du bist nicht angemeldet.</p>
-    <button onclick={login}>Anmelden</button>
+    <p>You are not signed in.</p>
+    <button onclick={login}>Sign in</button>
   {:else}
     <p class="row">
-      Angemeldet als <strong>{user.name}</strong> ({user.email})
-      <button class="secondary" onclick={() => run(logout)}>Abmelden</button>
+      Signed in as <strong>{user.name}</strong> ({user.email})
+      <button class="secondary" onclick={() => run(logout)}>Sign out</button>
     </p>
 
     <section>
-      <h2>Todos (über BFF → interne API)</h2>
+      <h2>Todos (via BFF → internal API)</h2>
       <form onsubmit={addTodo} class="row">
-        <input bind:value={newTitle} placeholder="Neues Todo" maxlength="200" />
-        <button type="submit">Hinzufügen</button>
+        <input bind:value={newTitle} placeholder="New todo" maxlength="200" />
+        <button type="submit">Add</button>
       </form>
       <ul>
         {#each todos as todo (todo.id)}
           <li>{todo.title}</li>
         {:else}
-          <li class="muted">Noch keine Todos</li>
+          <li class="muted">No todos yet</li>
         {/each}
       </ul>
     </section>
 
     <section>
-      <h2>Was sieht wer?</h2>
+      <h2>Who sees what?</h2>
       <p>
-        <code>document.cookie</code> im Browser:
+        <code>document.cookie</code> in the browser:
         <code>{JSON.stringify(document.cookie)}</code>
-        <span class="muted">(leer, weil das Session-Cookie HttpOnly ist)</span>
+        <span class="muted">(empty, because the session cookie is HttpOnly)</span>
       </p>
-      <button class="secondary" onclick={showClaims}>Claims anzeigen, die die API im Token sieht</button>
+      <button class="secondary" onclick={showClaims}>Show the claims the API sees in the token</button>
       {#if apiClaims}
         <pre>{JSON.stringify(apiClaims, null, 2)}</pre>
       {/if}

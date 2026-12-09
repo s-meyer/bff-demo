@@ -1,7 +1,7 @@
 [project]
 name = "bff-demo-api"
 version = "0.1.0"
-description = "Demo-API (Resource Server), prüft JWT-Access-Tokens"
+description = "Demo API (resource server) that validates JWT access tokens"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.166.0",

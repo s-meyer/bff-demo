@@ -1,8 +1,8 @@
-"""Demo-API (Resource Server).
+"""Demo API (resource server).
 
-Die API macht selbst keinen Login. Sie prüft nur bei jedem Request das Bearer-Token:
-Signatur (JWKS), Issuer, Audience und Ablaufzeit. Sie ist in ACA nur intern erreichbar
-und vertraut trotzdem niemandem blind (Zero Trust).
+The API does not handle login itself. On every request it only validates the bearer token:
+signature (JWKS), issuer, audience and expiry. In ACA it is reachable internally only and
+still trusts no caller blindly (zero trust).
 """
 
 import os
@@ -28,7 +28,7 @@ def current_user(
 ) -> dict:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Ungültiges oder fehlendes Token",
+        detail="Invalid or missing token",
         headers={"WWW-Authenticate": "Bearer"},
     )
     if creds is None:
@@ -49,7 +49,7 @@ def current_user(
 
 User = Annotated[dict, Depends(current_user)]
 
-# Absichtlich simpel: Todos pro Nutzer im Arbeitsspeicher.
+# Deliberately simple: todos per user, kept in memory.
 _todos: dict[str, list[dict]] = {}
 
 
@@ -64,7 +64,7 @@ def health() -> dict:
 
 @app.get("/me")
 def me(user: User) -> dict:
-    """Zeigt, welche Claims die API aus dem Token sieht (nur zur Demonstration)."""
+    """Shows which claims the API sees in the token (for demonstration only)."""
     keys = ["sub", "preferred_username", "email", "iss", "aud", "azp", "exp", "iat"]
     return {k: user.get(k) for k in keys}
 

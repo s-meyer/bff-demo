@@ -1,15 +1,15 @@
 """Backend for Frontend.
 
-Liefert die Svelte-SPA aus und ist der einzige Teil des Systems, der Tokens kennt.
-Der Browser bekommt nur ein HttpOnly-Cookie mit einer Session-ID.
+Serves the Svelte SPA and is the only part of the system that knows any tokens.
+The browser only receives an HttpOnly cookie containing a session ID.
 
-Endpunkte:
-  GET  /bff/login     -> Weiterleitung zum Identity Provider
-  GET  /bff/callback  -> Code gegen Tokens tauschen, Session anlegen, Cookie setzen
-  GET  /bff/me        -> Login-Status und Nutzerdaten (ohne Tokens)
-  POST /bff/logout    -> Session löschen, Logout-URL des IdP zurückgeben
-  *    /api/{pfad}    -> Proxy zur internen API, mit Bearer-Token aus der Session
-  *    /              -> statische Dateien der SPA
+Endpoints:
+  GET  /bff/login     -> redirect to the identity provider
+  GET  /bff/callback  -> exchange code for tokens, create session, set cookie
+  GET  /bff/me        -> login status and user data (no tokens)
+  POST /bff/logout    -> delete session, return the IdP logout URL
+  *    /api/{path}    -> proxy to the internal API, with the bearer token from the session
+  *    /              -> static SPA files
 """
 
 import asyncio
@@ -50,9 +50,9 @@ async def _cleanup_loop() -> None:
         try:
             removed = await store.delete_expired()
             if removed:
-                log.info("%s abgelaufene Sessions gelöscht", removed)
+                log.info("Deleted %s expired sessions", removed)
         except Exception:
-            log.exception("Aufräumen der Sessions fehlgeschlagen")
+            log.exception("Session cleanup failed")
 
 
 @contextlib.asynccontextmanager
@@ -72,8 +72,8 @@ app = FastAPI(title="Demo BFF", lifespan=lifespan, docs_url=None, redoc_url=None
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
-    # Eine strenge CSP ist die wichtigste Verteidigung gegen XSS. Der BFF begrenzt nur
-    # den Schaden, falls es trotzdem passiert.
+    # A strict CSP is the primary defense against XSS. The BFF only limits the damage
+    # if XSS happens anyway.
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -92,8 +92,8 @@ def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None
         path="/",
         httponly=True,
         secure=settings.cookie_secure,
-        # Lax statt Strict: Beim Rücksprung vom IdP (Navigation von einer fremden
-        # Seite) muss das Login-Cookie mitgeschickt werden.
+        # Lax instead of Strict: the login cookie must be sent when the IdP redirects
+        # back (a navigation coming from another site).
         samesite="lax",
     )
 
@@ -105,14 +105,14 @@ def _delete_cookie(response: Response, name: str) -> None:
 
 
 def _require_csrf_header(request: Request) -> None:
-    # Ein eigener Header kann von fremden Seiten nicht ohne CORS-Freigabe gesetzt
-    # werden. Zusammen mit SameSite ist das der CSRF-Schutz.
+    # Other sites cannot set a custom header without a CORS grant. Together with
+    # SameSite this is the CSRF protection.
     if request.headers.get("x-csrf") != "1":
-        raise HTTPException(status_code=403, detail="X-CSRF-Header fehlt")
+        raise HTTPException(status_code=403, detail="Missing X-CSRF header")
 
 
 def _safe_return_url(value: str | None) -> str:
-    # Nur relative Pfade erlauben, sonst wäre das ein Open Redirect.
+    # Only allow relative paths, otherwise this would be an open redirect.
     if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
         return "/"
     return value
@@ -132,7 +132,7 @@ async def _fresh_access_token(request: Request, session: Session) -> str | None:
     try:
         tokens = await oidc.refresh_tokens(request.app.state.http, settings, tokens)
     except oidc.OidcError:
-        log.info("Refresh fehlgeschlagen, Session wird beendet")
+        log.info("Token refresh failed, ending session")
         await store.delete(session.id)
         return None
     await store.update_tokens(session.id, tokens)
@@ -144,7 +144,7 @@ async def login(returnUrl: str | None = None) -> Response:
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier, challenge = oidc.new_pkce_pair()
-    # Den Zwischenstand des Logins halten wir verschlüsselt in einem kurzlebigen Cookie.
+    # The in-progress login state is kept encrypted in a short-lived cookie.
     login_state = {
         "state": state,
         "nonce": nonce,
@@ -169,16 +169,16 @@ async def callback(
     error: str | None = None,
 ) -> Response:
     if error:
-        return PlainTextResponse(f"Login abgebrochen: {error}", status_code=400)
+        return PlainTextResponse(f"Login aborted: {error}", status_code=400)
     raw = request.cookies.get(settings.login_cookie)
     if not raw or not code or not state:
-        return PlainTextResponse("Ungültiger Login-Rücksprung", status_code=400)
+        return PlainTextResponse("Invalid login callback", status_code=400)
     try:
         login_state = json.loads(fernet.decrypt(raw.encode(), ttl=LOGIN_TTL_SECONDS))
     except InvalidToken:
-        return PlainTextResponse("Login abgelaufen, bitte erneut versuchen", status_code=400)
+        return PlainTextResponse("Login expired, please try again", status_code=400)
     if not secrets.compare_digest(login_state["state"], state):
-        return PlainTextResponse("State stimmt nicht", status_code=400)
+        return PlainTextResponse("State mismatch", status_code=400)
 
     try:
         tokens = await oidc.exchange_code(
@@ -186,8 +186,8 @@ async def callback(
         )
         claims = oidc.validate_id_token(settings, jwks, tokens["id_token"], login_state["nonce"])
     except (oidc.OidcError, jwt.PyJWTError) as exc:
-        log.warning("Login fehlgeschlagen: %s", exc)
-        return PlainTextResponse("Login fehlgeschlagen", status_code=400)
+        log.warning("Login failed: %s", exc)
+        return PlainTextResponse("Login failed", status_code=400)
 
     user = {
         "sub": claims["sub"],
@@ -227,10 +227,10 @@ async def api_proxy(path: str, request: Request) -> Response:
     _require_csrf_header(request)
     session = await _current_session(request)
     if session is None:
-        raise HTTPException(status_code=401, detail="Nicht angemeldet")
+        raise HTTPException(status_code=401, detail="Not signed in")
     access_token = await _fresh_access_token(request, session)
     if access_token is None:
-        response = JSONResponse({"detail": "Session abgelaufen"}, status_code=401)
+        response = JSONResponse({"detail": "Session expired"}, status_code=401)
         _delete_cookie(response, settings.session_cookie)
         return response
 
@@ -253,6 +253,6 @@ async def api_proxy(path: str, request: Request) -> Response:
     )
 
 
-# Muss als Letztes kommen, damit /bff und /api vorher greifen.
+# Must come last so that /bff and /api are matched first.
 if os.path.isdir(settings.static_dir):
     app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="spa")

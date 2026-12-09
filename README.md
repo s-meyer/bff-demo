@@ -1,156 +1,155 @@
-# BFF-Demo: Svelte-SPA + Python-BFF + Python-API
+# BFF Demo: Svelte SPA + Python BFF + Python API
 
-Ein lauffähiges, lokales Beispiel für das **Backend-for-Frontend-Muster (BFF)** zur
-Authentifizierung von Single-Page-Applications.
+A runnable, local example of the **Backend for Frontend (BFF) pattern** for authenticating
+single-page applications.
 
-Die Kernidee: **Der Browser bekommt keinen einzigen Token.** Er erhält nur ein
-`HttpOnly`-Session-Cookie. Login, Token-Speicherung, Token-Erneuerung und der Aufruf der API
-passieren ausschließlich serverseitig im BFF. Die eigentliche API ist nur intern erreichbar
-und prüft trotzdem jedes Token selbst.
+The core idea: **the browser never receives a single token.** It only gets an `HttpOnly`
+session cookie. Login, token storage, token refresh and calling the API all happen
+server-side in the BFF. The actual API is only reachable internally and still validates every
+token itself.
 
-Das Setup ist so geschnitten, dass es später möglichst direkt auf **Azure Container Apps (ACA)**
-mit **Entra ID** übertragen werden kann. Lokal übernimmt **Keycloak** die Rolle des Identity
-Providers.
-
----
-
-## Inhalt
-
-- [Warum ein BFF?](#warum-ein-bff)
-- [Architektur](#architektur)
-- [Schnellstart](#schnellstart)
-- [Was man in der Demo sehen kann](#was-man-in-der-demo-sehen-kann)
-- [Abläufe im Detail](#abläufe-im-detail)
-- [Komponenten](#komponenten)
-- [Konfiguration](#konfiguration)
-- [Sicherheitskonzept](#sicherheitskonzept)
-- [Lokale Entwicklung (uv, ruff, npm)](#lokale-entwicklung-uv-ruff-npm)
-- [Projektstruktur](#projektstruktur)
-- [Fehlerbehebung](#fehlerbehebung)
-- [Weg nach Azure (Entra ID und ACA)](#weg-nach-azure-entra-id-und-aca)
-- [Bewusste Vereinfachungen](#bewusste-vereinfachungen)
-- [Weiterführende Links](#weiterführende-links)
+The setup is designed to map as directly as possible onto **Azure Container Apps (ACA)** with
+**Entra ID** later on. Locally, **Keycloak** plays the role of the identity provider.
 
 ---
 
-## Warum ein BFF?
+## Contents
 
-Für die Authentifizierung einer SPA gibt es drei gängige Muster:
+- [Why a BFF?](#why-a-bff)
+- [Architecture](#architecture)
+- [Quick start](#quick-start)
+- [What the demo shows](#what-the-demo-shows)
+- [Flows in detail](#flows-in-detail)
+- [Components](#components)
+- [Configuration](#configuration)
+- [Security model](#security-model)
+- [Local development (uv, ruff, npm)](#local-development-uv-ruff-npm)
+- [Project structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+- [Path to Azure (Entra ID and ACA)](#path-to-azure-entra-id-and-aca)
+- [Deliberate simplifications](#deliberate-simplifications)
+- [Further reading](#further-reading)
 
-| Muster | Wer macht den Login? | Wo liegen die Tokens? | Risiko bei XSS |
+---
+
+## Why a BFF?
+
+There are three common patterns for authenticating an SPA:
+
+| Pattern | Who performs the login? | Where do the tokens live? | Impact of XSS |
 |---|---|---|---|
-| **SPA als Public Client** (z. B. MSAL.js) | die SPA im Browser | Access und Refresh Token im Browser | Angreifer kann alle Tokens stehlen und von überall nutzen |
-| **Token-Mediating Backend** | ein Backend (Confidential Client) | Refresh Token im Backend, Access Token im Browser | Angreifer kann Access Tokens stehlen und sich laufend neue holen |
-| **BFF** (dieses Beispiel) | der BFF (Confidential Client) | alle Tokens serverseitig, Browser hat nur ein Cookie | Angreifer kann nur im offenen Tab über den BFF agieren, nichts mitnehmen |
+| **SPA as public client** (e.g. MSAL.js) | the SPA in the browser | access and refresh token in the browser | attacker can steal all tokens and use them from anywhere |
+| **Token-mediating backend** | a backend (confidential client) | refresh token in the backend, access token in the browser | attacker can steal access tokens and keep fetching new ones |
+| **BFF** (this example) | the BFF (confidential client) | all tokens server-side, the browser only has a cookie | attacker can only act through the BFF while the tab is open, nothing can be taken away |
 
-Ein BFF verhindert XSS nicht. Er begrenzt aber den Schaden: Es gibt im Browser nichts, was ein
-Angreifer stehlen und später oder woanders verwenden könnte. Zusätzlich hat der BFF die volle
-Kontrolle über erlaubte Routen, kann Sessions zentral beenden und alle Zugriffe protokollieren.
+A BFF does not prevent XSS. It limits the damage: there is nothing in the browser an attacker
+could steal and use later or elsewhere. In addition, the BFF fully controls which routes are
+allowed, can terminate sessions centrally and can log every access.
 
-Das IETF-Dokument *OAuth 2.0 for Browser-Based Applications* beschreibt den BFF als die
-sicherste der drei Varianten.
+The IETF document *OAuth 2.0 for Browser-Based Applications* describes the BFF as the most
+secure of the three options.
 
 ---
 
-## Architektur
+## Architecture
 
 ```mermaid
 flowchart LR
-    B["Browser<br/>Svelte-SPA<br/>(nur HttpOnly-Cookie)"]
-    subgraph extern["öffentlich erreichbar"]
-        W["web :8100<br/>FastAPI: SPA-Dateien + BFF"]
-        K["Keycloak :8180<br/>Identity Provider"]
+    B["Browser<br/>Svelte SPA<br/>(HttpOnly cookie only)"]
+    subgraph public["publicly reachable"]
+        W["web :8100<br/>FastAPI: SPA files + BFF"]
+        K["Keycloak :8180<br/>identity provider"]
     end
-    subgraph intern["nur intern erreichbar"]
-        A["api<br/>FastAPI, prüft JWT"]
-        P[("Postgres<br/>Sessions")]
+    subgraph internal["internal only"]
+        A["api<br/>FastAPI, validates JWT"]
+        P[("Postgres<br/>sessions")]
     end
-    B -- "Cookie + X-CSRF" --> W
-    B -. "Login-Seite" .-> K
-    W -- "Code gegen Tokens tauschen,<br/>Refresh, JWKS" --> K
-    W -- "verschlüsselte Tokens" --> P
-    W -- "Bearer-Token" --> A
+    B -- "cookie + X-CSRF" --> W
+    B -. "login page" .-> K
+    W -- "code exchange,<br/>refresh, JWKS" --> K
+    W -- "encrypted tokens" --> P
+    W -- "bearer token" --> A
     A -. "JWKS" .-> K
 ```
 
-| Dienst | Lokal erreichbar | Aufgabe | Entspricht in Azure |
+| Service | Reachable locally | Responsibility | Azure equivalent |
 |---|---|---|---|
-| `web` | http://localhost:8100 | liefert die SPA aus, ist der BFF | Container App mit **external ingress** |
-| `api` | nur im Docker-Netz | Fachlogik, prüft Access Tokens | Container App mit **internal ingress** |
-| `postgres` | nur im Docker-Netz | Session-Store des BFF | Azure Database for PostgreSQL |
-| `keycloak` | http://localhost:8180 | Identity Provider (OIDC) | Entra ID |
+| `web` | http://localhost:8100 | serves the SPA, acts as the BFF | container app with **external ingress** |
+| `api` | Docker network only | business logic, validates access tokens | container app with **internal ingress** |
+| `postgres` | Docker network only | the BFF's session store | Azure Database for PostgreSQL |
+| `keycloak` | http://localhost:8180 | identity provider (OIDC) | Entra ID |
 
-Wichtige Eigenschaften:
+Key properties:
 
-- **Same Origin:** SPA und BFF laufen im selben Container unter derselben Origin. Es gibt kein
-  CORS, und das Session-Cookie kann `SameSite=Lax` sein.
-- **Ein einziger Einstiegspunkt:** Die API ist von außen nicht erreichbar, nur über den BFF.
-- **Zero Trust:** Die API vertraut dem BFF nicht blind, sondern prüft jedes Token selbst.
+- **Same origin:** SPA and BFF run in the same container under the same origin. There is no
+  CORS, and the session cookie can use `SameSite=Lax`.
+- **Single entry point:** the API cannot be reached from outside, only through the BFF.
+- **Zero trust:** the API does not blindly trust the BFF but validates every token itself.
 
 ---
 
-## Schnellstart
+## Quick start
 
-### Voraussetzungen
+### Prerequisites
 
-- Docker mit Docker Compose v2
-- freie Ports **8100** (Web) und **8180** (Keycloak)
+- Docker with Docker Compose v2
+- free ports **8100** (web) and **8180** (Keycloak)
 
-Für die lokale Entwicklung außerhalb von Docker zusätzlich:
-[uv](https://docs.astral.sh/uv/) und Node.js 22 oder neuer.
+For local development outside Docker you also need
+[uv](https://docs.astral.sh/uv/) and Node.js 22 or newer.
 
-### Starten
+### Start
 
 ```bash
 docker compose -p bff-demo up -d --build
 ```
 
-Keycloak braucht nach dem Start etwa 20 bis 30 Sekunden. Danach:
+Keycloak needs about 20 to 30 seconds after startup. Then:
 
-1. http://localhost:8100 öffnen
-2. auf **Anmelden** klicken
-3. mit dem Testnutzer `alice` / Passwort `alice` anmelden
+1. open http://localhost:8100
+2. click **Sign in**
+3. sign in with the test user `alice` / password `alice`
 
-Die Keycloak-Admin-Konsole ist unter http://localhost:8180 erreichbar (`admin` / `admin`).
+The Keycloak admin console is available at http://localhost:8180 (`admin` / `admin`).
 
-> **Hinweis:** Alle Zugangsdaten, Secrets und Schlüssel in diesem Repository sind
-> ausschließlich für die lokale Entwicklung gedacht.
+> **Note:** All credentials, secrets and keys in this repository are intended for local
+> development only.
 
-### Logs ansehen
+### View logs
 
 ```bash
 docker compose -p bff-demo logs -f web api
 ```
 
-### Stoppen und aufräumen
+### Stop and clean up
 
 ```bash
 docker compose -p bff-demo down -v
 ```
 
-`-v` löscht auch das Postgres-Volume, also alle Sessions.
+`-v` also removes the Postgres volume, i.e. all sessions.
 
 ---
 
-## Was man in der Demo sehen kann
+## What the demo shows
 
-Nach dem Login zeigt die Oberfläche drei Dinge:
+After signing in, the UI shows three things:
 
-1. **Todos:** Anlegen und Anzeigen von Todos. Jeder Aufruf geht von der SPA an `/api/todos`
-   beim BFF, der ihn mit Bearer-Token an die interne API weiterleitet.
-2. **`document.cookie` ist leer:** Das Session-Cookie ist `HttpOnly` und für JavaScript
-   unsichtbar, also auch für eingeschleusten Schadcode.
-3. **Claims der API:** Der Button zeigt, was die API im Access Token sieht, z. B.
-   `aud: demo-api` (für wen das Token ausgestellt ist) und `azp: demo-bff` (wer es angefordert hat).
+1. **Todos:** create and list todos. Every call goes from the SPA to `/api/todos` on the BFF,
+   which forwards it to the internal API with a bearer token.
+2. **`document.cookie` is empty:** the session cookie is `HttpOnly` and invisible to
+   JavaScript, including injected malicious code.
+3. **API claims:** the button shows what the API sees in the access token, e.g.
+   `aud: demo-api` (who the token was issued for) and `azp: demo-bff` (who requested it).
 
-Im Browser findet man an keiner Stelle ein Token: weder im Local Storage noch im Session
-Storage, in Cookies (für JavaScript) oder in Netzwerk-Antworten.
+You will not find a token anywhere in the browser: not in local storage, not in session
+storage, not in cookies (as far as JavaScript can see) and not in any network response.
 
 ---
 
-## Abläufe im Detail
+## Flows in detail
 
-### Login (Authorization Code Flow mit PKCE)
+### Login (authorization code flow with PKCE)
 
 ```mermaid
 sequenceDiagram
@@ -161,26 +160,26 @@ sequenceDiagram
     participant P as Postgres
 
     B->>W: GET /bff/login?returnUrl=/
-    W->>W: state, nonce, PKCE-Verifier erzeugen
-    W-->>B: 302 zu Keycloak + verschlüsseltes Login-Cookie
-    B->>K: Login-Seite, Nutzer meldet sich an
-    K-->>B: 302 zu /bff/callback?code=…&state=…
-    B->>W: GET /bff/callback (mit Login-Cookie)
-    W->>W: state prüfen
-    W->>K: POST /token (code, code_verifier, Client-Secret)
-    K-->>W: Access, Refresh und ID Token
-    W->>W: ID Token prüfen (Signatur, iss, aud, nonce)
-    W->>P: Session anlegen (Tokens verschlüsselt)
-    W-->>B: 302 zu returnUrl + HttpOnly-Session-Cookie
+    W->>W: create state, nonce, PKCE verifier
+    W-->>B: 302 to Keycloak + encrypted login cookie
+    B->>K: login page, user signs in
+    K-->>B: 302 to /bff/callback?code=…&state=…
+    B->>W: GET /bff/callback (with login cookie)
+    W->>W: check state
+    W->>K: POST /token (code, code_verifier, client secret)
+    K-->>W: access, refresh and ID token
+    W->>W: validate ID token (signature, iss, aud, nonce)
+    W->>P: create session (tokens encrypted)
+    W-->>B: 302 to returnUrl + HttpOnly session cookie
 ```
 
-- **`state`** schützt vor CSRF im Login-Ablauf.
-- **`nonce`** bindet das ID Token an genau diese Login-Anfrage.
-- **PKCE** stellt sicher, dass nur derjenige den Code eintauschen kann, der den Login begonnen hat.
-- Der Zwischenstand (state, nonce, Verifier, Rücksprungziel) liegt **verschlüsselt in einem
-  kurzlebigen Cookie** (10 Minuten). Dafür braucht es keine Datenbank.
+- **`state`** protects the login flow against CSRF.
+- **`nonce`** binds the ID token to exactly this login request.
+- **PKCE** ensures that only whoever started the login can redeem the code.
+- The in-progress state (state, nonce, verifier, return target) is kept **encrypted in a
+  short-lived cookie** (10 minutes). No database is needed for that.
 
-### API-Aufruf über den BFF
+### API call through the BFF
 
 ```mermaid
 sequenceDiagram
@@ -191,134 +190,135 @@ sequenceDiagram
     participant K as Keycloak
     participant A as API
 
-    B->>W: GET /api/todos (Cookie, X-CSRF: 1)
-    W->>W: X-CSRF-Header prüfen
-    W->>P: Session laden, Tokens entschlüsseln
-    alt Access Token läuft in weniger als 30 s ab
+    B->>W: GET /api/todos (cookie, X-CSRF: 1)
+    W->>W: check X-CSRF header
+    W->>P: load session, decrypt tokens
+    alt access token expires in less than 30 s
         W->>K: POST /token (grant_type=refresh_token)
-        K-->>W: neue Tokens
-        W->>P: Tokens aktualisieren
+        K-->>W: new tokens
+        W->>P: update tokens
     end
     W->>A: GET /todos (Authorization: Bearer …)
-    A->>A: JWT prüfen (Signatur, iss, aud, exp)
+    A->>A: validate JWT (signature, iss, aud, exp)
     A-->>W: 200 + JSON
     W-->>B: 200 + JSON
 ```
 
-Die SPA merkt vom Token-Refresh nichts. Schlägt der Refresh fehl (z. B. weil die
-Keycloak-Session abgelaufen ist), löscht der BFF die Session und antwortet mit `401`. Die SPA
-zeigt dann wieder den Anmelden-Button.
+The SPA never notices the token refresh. If the refresh fails (e.g. because the Keycloak
+session has expired), the BFF deletes the session and responds with `401`. The SPA then shows
+the sign-in button again.
 
 ### Logout
 
-1. Die SPA ruft `POST /bff/logout` mit dem Header `X-CSRF: 1` auf.
-2. Der BFF löscht die Session in Postgres und das Cookie.
-3. Der BFF gibt die Logout-URL von Keycloak zurück (mit `id_token_hint`).
-4. Die SPA leitet dorthin weiter. Keycloak beendet seine eigene Session und springt zurück zu
+1. The SPA calls `POST /bff/logout` with the header `X-CSRF: 1`.
+2. The BFF deletes the session in Postgres and clears the cookie.
+3. The BFF returns Keycloak's logout URL (including `id_token_hint`).
+4. The SPA navigates there. Keycloak ends its own session and redirects back to
    `http://localhost:8100/`.
 
 ---
 
-## Komponenten
+## Components
 
 ### `web`: SPA + BFF
 
-Ein Container mit zwei Teilen:
+One container with two parts:
 
-- **SPA** (`web/spa`): Svelte 5 mit Vite, ohne SvelteKit und ohne Auth-Library. Alles, was die
-  SPA über Authentifizierung wissen muss, steht in [`web/spa/src/bff.js`](web/spa/src/bff.js).
-- **BFF** (`web/bff`): FastAPI. Der OIDC-Ablauf ist bewusst ohne Auth-Framework geschrieben,
-  damit jeder Schritt im Code nachvollziehbar ist.
+- **SPA** (`web/spa`): Svelte 5 with Vite, without SvelteKit and without an auth library.
+  Everything the SPA needs to know about authentication is in
+  [`web/spa/src/bff.js`](web/spa/src/bff.js).
+- **BFF** (`web/bff`): FastAPI. The OIDC flow is deliberately written without an auth
+  framework so that every step can be followed in the code.
 
-Endpunkte des BFF:
+BFF endpoints:
 
-| Methode | Pfad | Zweck | CSRF-Header nötig |
+| Method | Path | Purpose | CSRF header required |
 |---|---|---|---|
-| `GET` | `/bff/login?returnUrl=…` | startet den Login, leitet zu Keycloak | nein (Navigation) |
-| `GET` | `/bff/callback` | Rücksprung von Keycloak, legt Session an | nein (Navigation) |
-| `GET` | `/bff/me` | Login-Status und Nutzerdaten, **ohne Tokens** | nein (nur lesend) |
-| `POST` | `/bff/logout` | beendet die Session, liefert Logout-URL | ja |
-| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/api/{pfad}` | Proxy zur internen API mit Bearer-Token | ja |
-| `GET` | `/` | statische Dateien der SPA | nein |
+| `GET` | `/bff/login?returnUrl=…` | starts the login, redirects to Keycloak | no (navigation) |
+| `GET` | `/bff/callback` | redirect target from Keycloak, creates the session | no (navigation) |
+| `GET` | `/bff/me` | login status and user data, **no tokens** | no (read-only) |
+| `POST` | `/bff/logout` | ends the session, returns the logout URL | yes |
+| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/api/{path}` | proxy to the internal API with bearer token | yes |
+| `GET` | `/` | static SPA files | no |
 
-Code-Aufteilung:
+Code layout:
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| [`app/main.py`](web/bff/app/main.py) | Endpunkte, Cookies, CSRF-Prüfung, Proxy, Security-Header |
-| [`app/oidc.py`](web/bff/app/oidc.py) | PKCE, Authorize-URL, Code-Tausch, Refresh, ID-Token-Prüfung |
-| [`app/session_store.py`](web/bff/app/session_store.py) | Sessions in Postgres, Verschlüsselung |
-| [`app/config.py`](web/bff/app/config.py) | Konfiguration aus Umgebungsvariablen |
+| [`app/main.py`](web/bff/app/main.py) | endpoints, cookies, CSRF check, proxy, security headers |
+| [`app/oidc.py`](web/bff/app/oidc.py) | PKCE, authorize URL, code exchange, refresh, ID token validation |
+| [`app/session_store.py`](web/bff/app/session_store.py) | sessions in Postgres, encryption |
+| [`app/config.py`](web/bff/app/config.py) | configuration from environment variables |
 
-### `api`: Resource Server
+### `api`: resource server
 
-FastAPI-Anwendung in [`api/main.py`](api/main.py). Sie macht **keinen Login**, sondern prüft
-bei jedem Request das Bearer-Token:
+FastAPI application in [`api/main.py`](api/main.py). It performs **no login**; it validates
+the bearer token on every request:
 
-- Signatur über die öffentlichen Schlüssel von Keycloak (JWKS, gecacht)
+- signature using Keycloak's public keys (JWKS, cached)
 - `iss` = `http://localhost:8180/realms/demo`
 - `aud` = `demo-api`
-- `exp` und `iat` vorhanden und gültig
+- `exp` and `iat` present and valid
 
-Endpunkte: `GET /health`, `GET /me` (zeigt Claims), `GET /todos`, `POST /todos`.
-Die Todos liegen absichtlich nur im Arbeitsspeicher, getrennt pro Nutzer (`sub`).
+Endpoints: `GET /health`, `GET /me` (shows claims), `GET /todos`, `POST /todos`.
+Todos are intentionally kept in memory only, separated per user (`sub`).
 
-### `keycloak`: Identity Provider
+### `keycloak`: identity provider
 
-Der Realm wird beim Start aus [`keycloak/realm-demo.json`](keycloak/realm-demo.json) importiert:
+The realm is imported on startup from [`keycloak/realm-demo.json`](keycloak/realm-demo.json):
 
-- Realm `demo`, Access-Token-Lebensdauer **5 Minuten** (damit man den Refresh beobachten kann)
-- Client `demo-bff`: Confidential Client, nur Authorization Code Flow, PKCE mit `S256` Pflicht,
-  Redirect-URI `http://localhost:8100/bff/callback`
-- Audience-Mapper, der `demo-api` in die `aud` des Access Tokens schreibt
-- Testnutzer `alice` / `alice`
+- realm `demo`, access token lifetime **5 minutes** (so you can watch the refresh happen)
+- client `demo-bff`: confidential client, authorization code flow only, PKCE with `S256`
+  required, redirect URI `http://localhost:8100/bff/callback`
+- audience mapper that adds `demo-api` to the access token's `aud`
+- test user `alice` / `alice`
 
-Keycloak ist zweimal erreichbar: Der Browser nutzt `http://localhost:8180`, die Container
-`http://keycloak:8180`. Damit der Issuer in den Tokens trotzdem immer gleich ist, ist
-`KC_HOSTNAME=http://localhost:8180` gesetzt.
+Keycloak is reachable under two addresses: the browser uses `http://localhost:8180`, the
+containers use `http://keycloak:8180`. To keep the issuer in the tokens identical regardless,
+`KC_HOSTNAME=http://localhost:8180` is set.
 
-### `postgres`: Session-Store
+### `postgres`: session store
 
-Der BFF legt beim Start diese Tabelle an:
+The BFF creates this table on startup:
 
 ```sql
 CREATE TABLE bff_sessions (
-    id_hash     TEXT PRIMARY KEY,      -- SHA-256 der Session-ID aus dem Cookie
+    id_hash     TEXT PRIMARY KEY,      -- SHA-256 of the session ID from the cookie
     user_sub    TEXT        NOT NULL,
-    user_claims JSONB       NOT NULL,  -- Name, E-Mail (keine Tokens)
-    tokens      BYTEA       NOT NULL,  -- Fernet-verschlüsselt
+    user_claims JSONB       NOT NULL,  -- name, email (no tokens)
+    tokens      BYTEA       NOT NULL,  -- Fernet-encrypted
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at  TIMESTAMPTZ NOT NULL
 );
 ```
 
-Abgelaufene Sessions löscht der BFF alle 10 Minuten. Warum Postgres und nicht Redis: Für
-Sessions reicht Postgres völlig aus, es ist meistens ohnehin vorhanden, und Sessions überleben
-Neustarts. Redis lohnt sich erst bei sehr hoher Last.
+The BFF deletes expired sessions every 10 minutes. Why Postgres and not Redis: Postgres is
+perfectly sufficient for sessions, is usually already available, and sessions survive
+restarts. Redis only pays off under very high load.
 
 ---
 
-## Konfiguration
+## Configuration
 
 ### BFF (`web`)
 
-| Variable | Beispiel | Bedeutung |
+| Variable | Example | Meaning |
 |---|---|---|
-| `PUBLIC_URL` | `http://localhost:8100` | öffentliche Adresse des BFF, daraus wird die Redirect-URI gebildet |
-| `OIDC_ISSUER` | `http://localhost:8180/realms/demo` | erwarteter Issuer im ID Token |
-| `OIDC_PUBLIC_BASE` | `http://localhost:8180/realms/demo` | Basis für Endpunkte, die der Browser aufruft (Login, Logout) |
-| `OIDC_INTERNAL_BASE` | `http://keycloak:8180/realms/demo` | Basis für Endpunkte, die nur der BFF aufruft (Token, JWKS) |
-| `OIDC_CLIENT_ID` | `demo-bff` | Client-ID |
-| `OIDC_CLIENT_SECRET` | `demo-bff-secret` | Client-Secret (in Azure: Managed Identity statt Secret) |
-| `OIDC_SCOPE` | `openid profile email` | angeforderte Scopes (Standardwert) |
-| `API_BASE_URL` | `http://api:8000` | interne Adresse der API |
-| `DATABASE_URL` | `postgresql://bff:bff@postgres:5432/bff` | Postgres-Verbindung |
-| `TOKEN_ENCRYPTION_KEY` | 32 Byte, urlsafe Base64 | Fernet-Schlüssel für Tokens und Login-Cookie |
-| `COOKIE_SECURE` | `false` | `true` bei HTTPS: setzt `Secure` und das Präfix `__Host-` |
-| `SESSION_LIFETIME_SECONDS` | `28800` | maximale Session-Dauer (Standard: 8 Stunden) |
-| `STATIC_DIR` | `/app/static` | Verzeichnis mit der gebauten SPA |
+| `PUBLIC_URL` | `http://localhost:8100` | public address of the BFF, used to build the redirect URI |
+| `OIDC_ISSUER` | `http://localhost:8180/realms/demo` | expected issuer in the ID token |
+| `OIDC_PUBLIC_BASE` | `http://localhost:8180/realms/demo` | base for endpoints the browser calls (login, logout) |
+| `OIDC_INTERNAL_BASE` | `http://keycloak:8180/realms/demo` | base for endpoints only the BFF calls (token, JWKS) |
+| `OIDC_CLIENT_ID` | `demo-bff` | client ID |
+| `OIDC_CLIENT_SECRET` | `demo-bff-secret` | client secret (in Azure: managed identity instead of a secret) |
+| `OIDC_SCOPE` | `openid profile email` | requested scopes (default value) |
+| `API_BASE_URL` | `http://api:8000` | internal address of the API |
+| `DATABASE_URL` | `postgresql://bff:bff@postgres:5432/bff` | Postgres connection |
+| `TOKEN_ENCRYPTION_KEY` | 32 bytes, URL-safe Base64 | Fernet key for tokens and the login cookie |
+| `COOKIE_SECURE` | `false` | `true` with HTTPS: sets `Secure` and the `__Host-` prefix |
+| `SESSION_LIFETIME_SECONDS` | `28800` | maximum session duration (default: 8 hours) |
+| `STATIC_DIR` | `/app/static` | directory containing the built SPA |
 
-Einen neuen Verschlüsselungsschlüssel erzeugen:
+Generate a new encryption key:
 
 ```bash
 python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
@@ -326,69 +326,69 @@ python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).de
 
 ### API (`api`)
 
-| Variable | Beispiel | Bedeutung |
+| Variable | Example | Meaning |
 |---|---|---|
-| `OIDC_ISSUER` | `http://localhost:8180/realms/demo` | erwarteter Issuer |
-| `OIDC_JWKS_URL` | `http://keycloak:8180/realms/demo/protocol/openid-connect/certs` | öffentliche Signaturschlüssel |
-| `API_AUDIENCE` | `demo-api` | erwartete Audience |
+| `OIDC_ISSUER` | `http://localhost:8180/realms/demo` | expected issuer |
+| `OIDC_JWKS_URL` | `http://keycloak:8180/realms/demo/protocol/openid-connect/certs` | public signing keys |
+| `API_AUDIENCE` | `demo-api` | expected audience |
 
 ---
 
-## Sicherheitskonzept
+## Security model
 
-| Maßnahme | Umsetzung | Schützt gegen |
+| Measure | Implementation | Protects against |
 |---|---|---|
-| Keine Tokens im Browser | Tokens nur im BFF und verschlüsselt in Postgres | Token-Diebstahl per XSS |
-| `HttpOnly`-Cookie | Session-Cookie für JavaScript unlesbar | Session-Diebstahl per XSS |
-| `SameSite=Lax` | Cookie wird bei Cross-Site-Requests (außer Navigation) nicht mitgeschickt | CSRF |
-| Pflicht-Header `X-CSRF: 1` | fremde Seiten können eigene Header nicht ohne CORS-Freigabe setzen | CSRF, auch bei Top-Level-Navigation |
-| `Secure` + `__Host-` (mit HTTPS) | Cookie nur über HTTPS, nur für exakt diesen Host | Abhören, Cookie-Injection über Subdomains |
-| PKCE, `state`, `nonce` | Standard-Absicherung des Code Flows | Code-Abfangen, Login-CSRF, Replay |
-| Confidential Client | Code-Tausch nur mit Client-Secret | Missbrauch gestohlener Codes |
-| Hash der Session-ID in der DB | im Cookie steht die ID, in der DB nur ihr SHA-256 | Übernahme von Sessions nach DB-Leak |
-| Verschlüsselte Tokens | Fernet (AES-128-CBC + HMAC-SHA256) | Token-Diebstahl nach DB-Leak |
-| Content Security Policy | nur Skripte und Styles von der eigenen Origin | XSS (eigentliche Erstverteidigung) |
-| Rücksprungziel prüfen | nur relative Pfade erlaubt | Open Redirect |
-| API intern + JWT-Prüfung | API nicht öffentlich und prüft trotzdem jedes Token | direkte Angriffe, seitliche Bewegung im Netz |
-| Nicht-Root-Container | Prozesse laufen als `nonroot` | Ausbruch aus dem Container |
+| No tokens in the browser | tokens only in the BFF and encrypted in Postgres | token theft via XSS |
+| `HttpOnly` cookie | session cookie unreadable for JavaScript | session theft via XSS |
+| `SameSite=Lax` | cookie is not sent on cross-site requests (except navigations) | CSRF |
+| Required header `X-CSRF: 1` | other sites cannot set custom headers without a CORS grant | CSRF, including top-level navigations |
+| `Secure` + `__Host-` (with HTTPS) | cookie only over HTTPS and only for this exact host | eavesdropping, cookie injection via subdomains |
+| PKCE, `state`, `nonce` | standard protection of the code flow | code interception, login CSRF, replay |
+| Confidential client | code exchange requires the client secret | misuse of stolen codes |
+| Hashed session ID in the DB | the cookie holds the ID, the DB only its SHA-256 | session takeover after a DB leak |
+| Encrypted tokens | Fernet (AES-128-CBC + HMAC-SHA256) | token theft after a DB leak |
+| Content Security Policy | only scripts and styles from the own origin | XSS (the actual first line of defense) |
+| Return target validation | only relative paths allowed | open redirect |
+| Internal API + JWT validation | API not public and still validates every token | direct attacks, lateral movement in the network |
+| Non-root containers | processes run as `nonroot` | container breakout |
 
-Lokal läuft alles über `http`, deshalb ist `COOKIE_SECURE=false` gesetzt. In jeder
-echten Umgebung muss HTTPS verwendet und `COOKIE_SECURE=true` gesetzt werden.
+Locally everything runs over `http`, which is why `COOKIE_SECURE=false` is set. Any real
+environment must use HTTPS and set `COOKIE_SECURE=true`.
 
 ---
 
-## Lokale Entwicklung (uv, ruff, npm)
+## Local development (uv, ruff, npm)
 
-Die beiden Python-Projekte (`api` und `web/bff`) sind eigenständige
-[uv](https://docs.astral.sh/uv/)-Projekte mit eigener `pyproject.toml` und eigenem `uv.lock`.
-Sie sind bewusst kein gemeinsamer uv-Workspace, weil jedes Projekt sein eigenes Docker-Image
-mit eigenem Build-Kontext hat.
+The two Python projects (`api` and `web/bff`) are independent
+[uv](https://docs.astral.sh/uv/) projects, each with its own `pyproject.toml` and `uv.lock`.
+They are deliberately not a shared uv workspace because each project has its own Docker image
+with its own build context.
 
-### Python-Abhängigkeiten
+### Python dependencies
 
 ```bash
-cd api        # oder: cd web/bff
-uv sync       # legt .venv an, inklusive Dev-Abhängigkeiten (ruff)
+cd api        # or: cd web/bff
+uv sync       # creates .venv, including dev dependencies (ruff)
 ```
 
-Abhängigkeit hinzufügen oder aktualisieren:
+Add or upgrade dependencies:
 
 ```bash
-uv add <paket>
+uv add <package>
 uv lock --upgrade
 ```
 
-### Linting und Formatierung mit ruff
+### Linting and formatting with ruff
 
-Die Regeln stehen zentral in [`ruff.toml`](ruff.toml) im Wurzelverzeichnis und gelten für
-beide Projekte (unter anderem pyflakes, isort, bugbear, bandit, FastAPI- und async-Regeln).
+The rules live centrally in [`ruff.toml`](ruff.toml) in the repository root and apply to both
+projects (including pyflakes, isort, bugbear, bandit, FastAPI and async rules).
 
 ```bash
-cd api        # oder: cd web/bff
-uv run ruff check .          # Linting
-uv run ruff check --fix .    # automatisch korrigieren
-uv run ruff format .         # formatieren
-uv run ruff format --check . # nur prüfen (z. B. in CI)
+cd api        # or: cd web/bff
+uv run ruff check .          # lint
+uv run ruff check --fix .    # apply automatic fixes
+uv run ruff format .         # format
+uv run ruff format --check . # check only (e.g. in CI)
 ```
 
 ### SPA
@@ -396,168 +396,168 @@ uv run ruff format --check . # nur prüfen (z. B. in CI)
 ```bash
 cd web/spa
 npm install
-npm run build   # Ergebnis in web/spa/dist
+npm run build   # output in web/spa/dist
 ```
 
-Die SPA ist auf den BFF unter derselben Origin angewiesen. Am einfachsten testet man sie
-deshalb über `docker compose`. Nach Änderungen genügt:
+The SPA relies on the BFF being on the same origin, so the easiest way to test it is through
+`docker compose`. After changes, this is enough:
 
 ```bash
 docker compose -p bff-demo up -d --build web
 ```
 
-### Docker-Images
+### Docker images
 
-Beide Python-Images folgen dem empfohlenen uv-Muster:
+Both Python images follow the recommended uv pattern:
 
-1. **Builder-Stufe** (`ghcr.io/astral-sh/uv:python3.13-trixie-slim`): installiert die
-   Abhängigkeiten mit `uv sync --locked --no-install-project` in `/app/.venv`. Der uv-Cache
-   liegt in einem Build-Cache-Mount, `pyproject.toml` und `uv.lock` werden nur eingebunden.
-2. **Laufzeit-Stufe** (`python:3.13-slim-trixie`): kopiert nur das fertige `.venv` und den
-   Code. uv selbst ist im fertigen Image nicht enthalten.
+1. **Builder stage** (`ghcr.io/astral-sh/uv:python3.13-trixie-slim`): installs the
+   dependencies into `/app/.venv` with `uv sync --locked --no-install-project`. The uv cache
+   lives in a build cache mount; `pyproject.toml` and `uv.lock` are only bind-mounted.
+2. **Runtime stage** (`python:3.13-slim-trixie`): copies only the finished `.venv` and the
+   code. uv itself is not part of the final image.
 
-Das `web`-Image hat zusätzlich eine Node-Stufe, die die SPA baut. Der BFF liefert das Ergebnis
-als statische Dateien aus.
+The `web` image additionally has a Node stage that builds the SPA. The BFF serves the result
+as static files.
 
 ---
 
-## Projektstruktur
+## Project structure
 
 ```
 .
-├── docker-compose.yml          alle Dienste, Ports, Umgebungsvariablen
-├── ruff.toml                   gemeinsame ruff-Konfiguration
+├── docker-compose.yml          all services, ports, environment variables
+├── ruff.toml                   shared ruff configuration
 ├── keycloak/
-│   └── realm-demo.json         Realm, Client demo-bff, Testnutzer alice
+│   └── realm-demo.json         realm, client demo-bff, test user alice
 ├── api/
-│   ├── Dockerfile              uv-Builder + schlankes Laufzeit-Image
+│   ├── Dockerfile              uv builder + slim runtime image
 │   ├── pyproject.toml
 │   ├── uv.lock
-│   └── main.py                 Resource Server mit JWT-Prüfung
+│   └── main.py                 resource server with JWT validation
 └── web/
-    ├── Dockerfile              Node (SPA) + uv-Builder (BFF) + Laufzeit-Image
+    ├── Dockerfile              Node (SPA) + uv builder (BFF) + runtime image
     ├── bff/
     │   ├── pyproject.toml
     │   ├── uv.lock
     │   └── app/
-    │       ├── main.py         Endpunkte, Cookies, Proxy, Security-Header
-    │       ├── oidc.py         Code Flow mit PKCE, Refresh, ID-Token-Prüfung
-    │       ├── session_store.py  Sessions in Postgres
-    │       └── config.py       Konfiguration
+    │       ├── main.py         endpoints, cookies, proxy, security headers
+    │       ├── oidc.py         code flow with PKCE, refresh, ID token validation
+    │       ├── session_store.py  sessions in Postgres
+    │       └── config.py       configuration
     └── spa/
         ├── package.json
         ├── vite.config.js
         ├── index.html
         └── src/
             ├── main.js
-            ├── App.svelte      Oberfläche
-            ├── bff.js          gesamte Auth-Logik der SPA
+            ├── App.svelte      user interface
+            ├── bff.js          all of the SPA's auth logic
             └── app.css
 ```
 
 ---
 
-## Fehlerbehebung
+## Troubleshooting
 
 **`port is already allocated`**
-Ein anderer Dienst nutzt Port 8100 oder 8180. Entweder diesen Dienst stoppen oder die Ports in
-`docker-compose.yml` ändern. Bei Keycloak müssen dann `KC_HOSTNAME`, `KC_HTTP_PORT`, alle
-`OIDC_*`-URLs und der Port-Eintrag zusammen angepasst werden. Beim Web-Port zusätzlich
-`PUBLIC_URL` sowie `redirectUris` und `post.logout.redirect.uris` in `keycloak/realm-demo.json`.
-Nach Änderungen am Realm `docker compose -p bff-demo down` und neu starten, damit Keycloak den
-Realm neu importiert.
+Another service is using port 8100 or 8180. Either stop that service or change the ports in
+`docker-compose.yml`. For Keycloak, `KC_HOSTNAME`, `KC_HTTP_PORT`, all `OIDC_*` URLs and the
+port mapping must be changed together. For the web port, also change `PUBLIC_URL` as well as
+`redirectUris` and `post.logout.redirect.uris` in `keycloak/realm-demo.json`. After changing
+the realm, run `docker compose -p bff-demo down` and start again so that Keycloak re-imports
+the realm.
 
-**Login führt zu „Invalid parameter: redirect_uri“**
-Die Redirect-URI des BFF (`PUBLIC_URL` + `/bff/callback`) stimmt nicht mit `redirectUris` im
-Realm überein.
+**Login ends with "Invalid parameter: redirect_uri"**
+The BFF's redirect URI (`PUBLIC_URL` + `/bff/callback`) does not match `redirectUris` in the
+realm.
 
-**„Login fehlgeschlagen“ nach dem Rücksprung**
-Meist passt der Issuer nicht. In den Logs nachsehen:
-`docker compose -p bff-demo logs web`. `OIDC_ISSUER` muss exakt dem `iss` im Token entsprechen,
-also der Adresse, unter der der Browser Keycloak aufruft.
+**"Login failed" after the redirect back**
+Usually the issuer does not match. Check the logs:
+`docker compose -p bff-demo logs web`. `OIDC_ISSUER` must exactly match the `iss` in the
+token, i.e. the address under which the browser reaches Keycloak.
 
-**„Login abgelaufen, bitte erneut versuchen“**
-Zwischen Klick auf Anmelden und Rücksprung lagen mehr als 10 Minuten, oder das Login-Cookie
-fehlt (z. B. weil Cookies blockiert sind).
+**"Login expired, please try again"**
+More than 10 minutes passed between clicking sign in and the redirect back, or the login
+cookie is missing (e.g. because cookies are blocked).
 
-**Direkt nach dem Start funktioniert der Login nicht**
-Keycloak startet noch. Mit `docker compose -p bff-demo logs -f keycloak` warten, bis
-`Running the server in development mode` erscheint.
+**Login does not work right after startup**
+Keycloak is still starting. Wait with `docker compose -p bff-demo logs -f keycloak` until
+`Running the server in development mode` appears.
 
-**Nach `docker compose down -v` ist man abgemeldet**
-Das ist erwartet: Das Volume mit den Sessions wurde gelöscht.
+**Signed out after `docker compose down -v`**
+This is expected: the volume containing the sessions was deleted.
 
 ---
 
-## Weg nach Azure (Entra ID und ACA)
+## Path to Azure (Entra ID and ACA)
 
-Die Architektur bleibt gleich, nur die Bausteine werden ausgetauscht:
+The architecture stays the same; only the building blocks are swapped:
 
-| Lokal | Azure |
+| Local | Azure |
 |---|---|
 | Keycloak | Entra ID |
-| `web` mit Port 8100 | Container App mit external ingress und HTTPS |
-| `api` ohne Port | Container App mit internal ingress |
-| Postgres-Container | Azure Database for PostgreSQL (Flexible Server) |
-| Client-Secret in `docker-compose.yml` | user-assigned Managed Identity mit Federated Identity Credential |
-| `TOKEN_ENCRYPTION_KEY` in `docker-compose.yml` | Secret in Key Vault, gelesen über Managed Identity |
+| `web` on port 8100 | container app with external ingress and HTTPS |
+| `api` without a port | container app with internal ingress |
+| Postgres container | Azure Database for PostgreSQL (Flexible Server) |
+| client secret in `docker-compose.yml` | user-assigned managed identity with a federated identity credential |
+| `TOKEN_ENCRYPTION_KEY` in `docker-compose.yml` | secret in Key Vault, read via managed identity |
 
-Schritte:
+Steps:
 
-1. **App-Registrierung in Entra ID**
-   - Plattform „Web“, Redirect-URI `https://<web-app>/bff/callback`,
-     Front-Channel-Logout-URL nach Bedarf.
-   - Unter „Expose an API“ die App-ID-URI `api://<client-id>` und den Scope `access_as_user`
-     anlegen. Eine Registrierung reicht für BFF und API: Der BFF meldet sich damit an und
-     fordert Tokens für den eigenen Scope an. Zwei getrennte Registrierungen lohnen sich erst,
-     wenn weitere Clients die API nutzen.
-2. **BFF konfigurieren**
+1. **App registration in Entra ID**
+   - Platform "Web", redirect URI `https://<web-app>/bff/callback`, front-channel logout URL
+     as needed.
+   - Under "Expose an API", create the application ID URI `api://<client-id>` and the scope
+     `access_as_user`. One registration is enough for both BFF and API: the BFF signs in with
+     it and requests tokens for its own scope. Two separate registrations only pay off once
+     other clients use the API.
+2. **Configure the BFF**
    - `OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`
-   - Die Endpunkte stehen im Discovery-Dokument
+   - The endpoints are listed in the discovery document
      `https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration`.
-     `config.py` enthält derzeit Keycloak-Pfade, die dafür angepasst oder aus dem
-     Discovery-Dokument gelesen werden müssen.
+     `config.py` currently contains Keycloak paths, which need to be adapted or read from the
+     discovery document.
    - `OIDC_SCOPE="openid profile email offline_access api://<client-id>/access_as_user"`
    - `COOKIE_SECURE=true`
-3. **API konfigurieren**
-   - `API_AUDIENCE` auf die `aud` der Entra-Access-Tokens setzen (je nach Token-Version die
-     Client-ID oder `api://<client-id>`).
-   - `OIDC_JWKS_URL` aus dem Discovery-Dokument (`jwks_uri`).
-   - Optional zusätzlich den Scope `scp` prüfen.
-4. **Ohne Client-Secret**
-   Eine user-assigned Managed Identity an die `web`-App hängen und in der App-Registrierung als
-   Federated Identity Credential eintragen. Der BFF authentifiziert sich dann mit einem
-   Token der Managed Identity statt mit einem Secret. Alternativ bietet sich MSAL Python an,
-   das diese Variante unterstützt.
+3. **Configure the API**
+   - Set `API_AUDIENCE` to the `aud` of the Entra access tokens (depending on the token
+     version, the client ID or `api://<client-id>`).
+   - `OIDC_JWKS_URL` from the discovery document (`jwks_uri`).
+   - Optionally also check the `scp` scope claim.
+4. **Without a client secret**
+   Attach a user-assigned managed identity to the `web` app and register it as a federated
+   identity credential on the app registration. The BFF then authenticates with a token of the
+   managed identity instead of a secret. MSAL Python is a good fit here since it supports this
+   setup.
 5. **Secrets**
-   `TOKEN_ENCRYPTION_KEY` und die Datenbank-Zugangsdaten aus Key Vault beziehen, idealerweise
-   die Datenbank-Anmeldung ebenfalls über Entra ID statt Passwort.
+   Load `TOKEN_ENCRYPTION_KEY` and the database credentials from Key Vault, ideally also
+   signing in to the database via Entra ID instead of a password.
 
 ---
 
-## Bewusste Vereinfachungen
+## Deliberate simplifications
 
-Damit das Beispiel übersichtlich bleibt, fehlen einige Dinge, die in Produktion dazugehören:
+To keep the example easy to follow, some things required in production are missing:
 
-- **Todos im Arbeitsspeicher:** Sie gehen bei jedem Neustart der API verloren.
-- **Paralleler Refresh:** Zwei gleichzeitige Requests mit abgelaufenem Token erneuern beide das
-  Token. Bei Keycloak ist das unkritisch. Mit Refresh-Token-Rotation (z. B. bei Entra ID für
-  SPAs) bräuchte es eine Sperre pro Session.
-- **Kein Rate Limiting** und kein Audit-Log im BFF.
-- **Kein Back-Channel-Logout:** Meldet sich der Nutzer direkt bei Keycloak ab, bleibt die
-  BFF-Session bis zum nächsten fehlgeschlagenen Refresh bestehen.
-- **Keine Tests und keine CI-Pipeline.**
-- **Keycloak im Dev-Modus** (`start-dev`) mit eingebetteter Datenbank.
-- **Kein HTTPS lokal**, deshalb ohne `Secure`-Cookie und ohne `__Host-`-Präfix.
+- **Todos in memory:** they are lost on every API restart.
+- **Concurrent refresh:** two simultaneous requests with an expired token will both refresh
+  it. With Keycloak this is harmless. With refresh token rotation (e.g. Entra ID for SPAs) a
+  per-session lock would be needed.
+- **No rate limiting** and no audit log in the BFF.
+- **No back-channel logout:** if the user signs out directly at Keycloak, the BFF session
+  remains until the next failed refresh.
+- **No tests and no CI pipeline.**
+- **Keycloak in dev mode** (`start-dev`) with an embedded database.
+- **No HTTPS locally**, hence no `Secure` cookie and no `__Host-` prefix.
 
 ---
 
-## Weiterführende Links
+## Further reading
 
 - [OAuth 2.0 for Browser-Based Applications (IETF)](https://datatracker.ietf.org/doc/draft-ietf-oauth-browser-based-apps/)
 - [OAuth 2.0 Security Best Current Practice (RFC 9700)](https://www.rfc-editor.org/rfc/rfc9700)
 - [PKCE (RFC 7636)](https://www.rfc-editor.org/rfc/rfc7636)
-- [uv: Verwendung mit Docker](https://docs.astral.sh/uv/guides/integration/docker/)
-- [ruff: Regeln](https://docs.astral.sh/ruff/rules/)
-- [Keycloak: Hostname-Konfiguration](https://www.keycloak.org/server/hostname)
-- [Azure Container Apps: Ingress](https://learn.microsoft.com/azure/container-apps/ingress-overview)
+- [uv: using uv in Docker](https://docs.astral.sh/uv/guides/integration/docker/)
+- [ruff: rules](https://docs.astral.sh/ruff/rules/)
+- [Keycloak: configuring the hostname](https://www.keycloak.org/server/hostname)
+- [Azure Container Apps: ingress](https://learn.microsoft.com/azure/container-apps/ingress-overview)

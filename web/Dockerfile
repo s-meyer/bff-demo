@@ -1,4 +1,4 @@
-# Stufe 1: Svelte-SPA bauen
+# Stage 1: build the Svelte SPA
 FROM node:24-alpine AS spa
 WORKDIR /spa
 COPY spa/package.json spa/package-lock.json ./
@@ -6,7 +6,7 @@ RUN npm ci
 COPY spa/ .
 RUN npm run build
 
-# Stufe 2: Python-Abhängigkeiten des BFF mit uv installieren
+# Stage 2: install the BFF's Python dependencies with uv
 FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim AS builder
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=bff/pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-install-project
 
-# Stufe 3: Laufzeit-Image. Der BFF liefert die gebaute SPA mit aus (Same Origin).
+# Stage 3: runtime image. The BFF also serves the built SPA (same origin).
 FROM python:3.13-slim-trixie
 RUN groupadd --system --gid 999 nonroot \
  && useradd --system --gid 999 --uid 999 --create-home nonroot

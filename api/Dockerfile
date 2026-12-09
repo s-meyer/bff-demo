@@ -1,4 +1,4 @@
-# Stufe 1: Abhängigkeiten mit uv in ein virtuelles Environment installieren
+# Stage 1: install dependencies into a virtual environment with uv
 FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim AS builder
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -10,7 +10,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-install-project
 
-# Stufe 2: schlankes Laufzeit-Image ohne uv
+# Stage 2: slim runtime image without uv
 FROM python:3.13-slim-trixie
 RUN groupadd --system --gid 999 nonroot \
  && useradd --system --gid 999 --uid 999 --create-home nonroot

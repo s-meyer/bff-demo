@@ -6,9 +6,9 @@ from dataclasses import dataclass
 class Settings:
     public_url: str
     oidc_issuer: str
-    # Endpunkte, die der Browser aufruft (Login-Seite, Logout).
+    # Endpoints the browser calls (login page, logout).
     oidc_public_base: str
-    # Endpunkte, die nur der BFF serverseitig aufruft (Token, JWKS).
+    # Endpoints only the BFF calls server-side (token, JWKS).
     oidc_internal_base: str
     client_id: str
     client_secret: str
@@ -20,7 +20,7 @@ class Settings:
     session_lifetime_seconds: int
     static_dir: str
 
-    # Keycloak-Pfade. Bei Entra ID würde man diese aus dem Discovery-Dokument lesen
+    # Keycloak paths. With Entra ID you would read these from the discovery document
     # (https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration).
     @property
     def authorize_url(self) -> str:
@@ -42,8 +42,9 @@ class Settings:
     def redirect_uri(self) -> str:
         return f"{self.public_url}/bff/callback"
 
-    # Mit HTTPS gilt das __Host--Präfix: Der Browser akzeptiert das Cookie nur mit
-    # Secure, ohne Domain-Attribut und mit Path=/. Lokal über http geht das nicht überall.
+    # With HTTPS the __Host- prefix applies: the browser only accepts the cookie with
+    # Secure, without a Domain attribute and with Path=/. Over plain http this does not
+    # work in every browser.
     @property
     def session_cookie(self) -> str:
         return "__Host-bff-session" if self.cookie_secure else "bff-session"

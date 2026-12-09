@@ -1,9 +1,9 @@
-# Lokales BFF-Beispiel. Alle Passwörter und Schlüssel hier sind NUR für die lokale Entwicklung.
+# Local BFF example. All passwords and keys in this file are for LOCAL DEVELOPMENT ONLY.
 #
-# Erreichbar vom Host aus sind nur:
-#   - web      http://localhost:8100  (SPA + BFF, entspricht "external ingress" in ACA)
-#   - keycloak http://localhost:8180  (Identity Provider, in Azure später Entra ID)
-# api und postgres haben bewusst keine Ports nach außen (entspricht "internal ingress").
+# Only these services are reachable from the host:
+#   - web      http://localhost:8100  (SPA + BFF, corresponds to "external ingress" in ACA)
+#   - keycloak http://localhost:8180  (identity provider, later Entra ID in Azure)
+# api and postgres deliberately expose no ports (corresponds to "internal ingress").
 
 services:
   keycloak:
@@ -12,8 +12,8 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
-      # Browser und Tokens sehen immer http://localhost:8180 (Issuer).
-      # Container sprechen Keycloak intern über http://keycloak:8180 an.
+      # Browser and tokens always see http://localhost:8180 (issuer).
+      # Containers reach Keycloak internally via http://keycloak:8180.
       KC_HOSTNAME: http://localhost:8180
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HEALTH_ENABLED: "true"
@@ -53,9 +53,9 @@ services:
       OIDC_CLIENT_SECRET: demo-bff-secret
       API_BASE_URL: http://api:8000
       DATABASE_URL: postgresql://bff:bff@postgres:5432/bff
-      # Fernet-Schlüssel zum Verschlüsseln der Tokens in Postgres (in Azure: Key Vault).
+      # Fernet key used to encrypt tokens in Postgres (in Azure: Key Vault).
       TOKEN_ENCRYPTION_KEY: GUsaiaNppJIYpxGAwZdaM8OP9D2MwXGYlp7jU2CHpio=
-      # Lokal über http. In ACA (https) auf "true" setzen -> Cookie-Präfix __Host-.
+      # Plain http locally. Set to "true" in ACA (https) -> cookie prefix __Host-.
       COOKIE_SECURE: "false"
     depends_on:
       postgres:

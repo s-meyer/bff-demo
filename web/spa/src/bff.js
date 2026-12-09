@@ -1,5 +1,5 @@
-// Alles, was die SPA über Authentifizierung wissen muss. Keine Tokens, keine Auth-Library:
-// Der Browser schickt das HttpOnly-Session-Cookie automatisch mit (Same Origin).
+// Everything the SPA needs to know about authentication. No tokens, no auth library:
+// the browser sends the HttpOnly session cookie automatically (same origin).
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -10,7 +10,7 @@ export class ApiError extends Error {
 
 export async function fetchMe() {
   const res = await fetch('/bff/me');
-  if (!res.ok) throw new ApiError(res.status, `Fehler ${res.status}`);
+  if (!res.ok) throw new ApiError(res.status, `Error ${res.status}`);
   const data = await res.json();
   return data.authenticated ? data.user : null;
 }
@@ -22,7 +22,7 @@ export function login() {
 
 export async function logout() {
   const res = await fetch('/bff/logout', { method: 'POST', headers: { 'X-CSRF': '1' } });
-  if (!res.ok) throw new ApiError(res.status, `Abmelden fehlgeschlagen (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, `Sign-out failed (${res.status})`);
   const { logoutUrl } = await res.json();
   window.location.href = logoutUrl;
 }
@@ -36,7 +36,7 @@ export async function api(path, options = {}) {
       ...(options.headers ?? {}),
     },
   });
-  if (res.status === 401) throw new ApiError(401, 'Nicht (mehr) angemeldet');
-  if (!res.ok) throw new ApiError(res.status, `API-Fehler ${res.status}`);
+  if (res.status === 401) throw new ApiError(401, 'Not signed in (anymore)');
+  if (!res.ok) throw new ApiError(res.status, `API error ${res.status}`);
   return res.json();
 }

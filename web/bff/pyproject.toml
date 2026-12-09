@@ -1,7 +1,7 @@
 [project]
 name = "bff-demo-bff"
 version = "0.1.0"
-description = "Backend for Frontend: OIDC-Login, Session-Store, API-Proxy"
+description = "Backend for Frontend: OIDC login, session store, API proxy"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.166.0",

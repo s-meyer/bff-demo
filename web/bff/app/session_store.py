@@ -1,9 +1,9 @@
-"""Session-Store in Postgres.
+"""Session store in Postgres.
 
-- Im Cookie steht nur eine zufällige Session-ID.
-- In der Datenbank steht nur der SHA-256-Hash dieser ID. Wer die Datenbank liest,
-  kann damit keine Session übernehmen.
-- Die Tokens werden mit Fernet (AES + HMAC) verschlüsselt gespeichert.
+- The cookie only contains a random session ID.
+- The database only stores the SHA-256 hash of that ID. Anyone who can read the
+  database still cannot take over a session.
+- Tokens are stored encrypted with Fernet (AES + HMAC).
 """
 
 import asyncio
