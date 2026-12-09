@@ -179,6 +179,36 @@ sequenceDiagram
 - The in-progress state (state, nonce, verifier, return target) is kept **encrypted in a
   short-lived cookie** (10 minutes). No database is needed for that.
 
+#### Why PKCE even though the BFF has a client secret?
+
+PKCE was originally designed for public clients (apps without a client secret). Today it is
+recommended for **all** clients, including confidential clients like this BFF: RFC 9700
+(OAuth 2.0 Security Best Current Practice) recommends it, and OAuth 2.1 makes it mandatory.
+
+The client secret only protects against one attack: someone intercepts a code and tries to
+redeem it **themselves** at the token endpoint. PKCE additionally covers two cases:
+
+1. **Authorization code injection.** An attacker steals a code (e.g. from logs, browser
+   history, a malicious browser extension or a `Referer` header). Instead of redeeming it
+   directly, they inject it into **their own** callback to the BFF:
+   `/bff/callback?code=<stolen>`. The genuine BFF would redeem the code with its genuine
+   secret, and the attacker would end up with a session as the victim. The secret does not
+   help here, because the legitimate client is the one redeeming the code.
+   With PKCE this fails: the code is bound to the `code_challenge` from the victim's login,
+   but the BFF sends the `code_verifier` from the attacker's login session. They do not match,
+   so Keycloak rejects the exchange.
+2. **Leaked client secret.** If the secret ever leaks (in a repository, in logs, ...), an
+   intercepted code is still useless without the matching verifier, which only exists
+   briefly in the encrypted login cookie.
+
+The `nonce` also mitigates code injection to some extent, but it is checked by the client,
+which is easy to forget or get wrong. PKCE is enforced by the identity provider. That is why
+this example uses both.
+
+The cost is minimal: a few lines in `new_pkce_pair()` in
+[`oidc.py`](web/bff/app/oidc.py). In addition, the realm requires `S256`, so Keycloak rejects
+any login without PKCE.
+
 ### API call through the BFF
 
 ```mermaid
