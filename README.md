@@ -92,6 +92,32 @@ server-rendered web app or monolith works this way). A separate BFF pays off mai
 are several APIs, when the API also serves other clients, or when two independent security
 layers are explicitly wanted. The price is one more component to build and operate.
 
+### Why not just a reverse proxy (ACA ingress or nginx)?
+
+A reverse proxy forwards requests, but it does not sign users in and does not hold tokens.
+Without that part, the SPA would have to obtain tokens itself (e.g. with MSAL.js), which brings
+the tokens back into the browser.
+
+**ACA ingress.** The ingress of Azure Container Apps is a managed Envoy. It handles TLS,
+custom domains, IP restrictions, client certificates (mTLS), CORS, session affinity and
+traffic splitting. With
+[rule-based routing](https://learn.microsoft.com/en-us/azure/container-apps/rule-based-routing)
+it can also route by path prefix to different apps, e.g. `/` to `web` and `/api` to `api`,
+including path rewriting. However, it offers no login, no session and no JWT validation, and
+custom Envoy filters cannot be added. Using it to route `/api` would therefore replace only
+the proxy part of the BFF, while the session and token handling would be missing. In addition,
+a route to an app with internal ingress makes that app publicly reachable, so the API would no
+longer be internal.
+
+The ACA ingress is a good network layer *in front of* the BFF (TLS, domain, IP restrictions),
+but not a replacement for it. There should be no route that targets the API directly.
+
+**nginx.** Open-source nginx is a reverse proxy without built-in OIDC, so on its own it has
+the same gap. It only becomes a BFF in combination with an OIDC component such as
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) (or the commercial NGINX Plus
+OIDC module), and even then CSRF protection for API calls and secure cookie settings have to be
+configured explicitly.
+
 ---
 
 ## Architecture
