@@ -118,6 +118,20 @@ the same gap. It only becomes a BFF in combination with an OIDC component such a
 OIDC module), and even then CSRF protection for API calls and secure cookie settings have to be
 configured explicitly.
 
+**nginx vs. ACA ingress.** Without OIDC, both play the same role, and the security difference
+is minimal. nginx is a container you operate yourself (behind the ACA ingress, which is always
+in front). Behind nginx the API keeps internal ingress and has no public hostname, whereas an
+ACA route makes it publicly reachable. In terms of security this is not a real gain:
+
+- If nginx forwards everything under `/api/`, exactly the same API endpoints are reachable as
+  through an ACA route with the prefix `/api`. The attack surface is the same.
+- "Internal" does not mean isolated: in both cases the API stays reachable for every other app
+  in the ACA environment.
+- In both cases the actual protection is the JWT validation in the API.
+
+nginx only makes a real difference if it also filters, e.g. with a path allowlist, rate
+limiting or header checks. The ACA route can only forward by path prefix.
+
 ---
 
 ## Architecture
