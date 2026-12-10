@@ -1,103 +1,68 @@
-"""OpenID Connect: authorization code flow with PKCE as a confidential client.
+"""OpenID Connect: authorization code flow with PKCE as a confidential client, via Authlib.
 
-Deliberately written without an auth framework so that every step is visible.
-For Entra ID you would typically use MSAL Python here.
+Authlib takes care of the security-critical protocol details:
+  - discovery (endpoints and issuer from /.well-known/openid-configuration)
+  - state, nonce and the PKCE code verifier/challenge (S256)
+  - code exchange and ID token validation (signature via JWKS, iss, aud, exp, nonce)
+  - token refresh and the RP-initiated logout URL
+
+The session store, cookies, CSRF check and API proxy stay in the BFF itself.
 """
 
-import base64
-import hashlib
-import secrets
 import time
-from urllib.parse import urlencode
 
-import httpx
-import jwt
+import httpx2
+from authlib.common.errors import AuthlibBaseError
+from authlib.integrations.httpx_client import AsyncOAuth2Client
+from authlib.integrations.starlette_client import OAuth
 
 from .config import Settings
 
-
-class OidcError(Exception):
-    pass
-
-
-def new_pkce_pair() -> tuple[str, str]:
-    verifier = secrets.token_urlsafe(64)
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
+# Errors that mean "the IdP rejected the request or was unreachable".
+OIDC_ERRORS = (AuthlibBaseError, httpx2.HTTPError)
 
 
-def build_authorize_url(s: Settings, state: str, nonce: str, code_challenge: str) -> str:
-    params = {
-        "response_type": "code",
-        "client_id": s.client_id,
-        "redirect_uri": s.redirect_uri,
-        "scope": s.scope,
-        "state": state,
-        "nonce": nonce,
-        "code_challenge": code_challenge,
-        "code_challenge_method": "S256",
-    }
-    return f"{s.authorize_url}?{urlencode(params)}"
+def create_oauth(s: Settings) -> OAuth:
+    oauth = OAuth()
+    oauth.register(
+        "idp",
+        client_id=s.client_id,
+        # Client authentication with a secret (local). In Azure: a certificate or a
+        # managed identity via a federated identity credential.
+        client_secret=s.client_secret,
+        server_metadata_url=s.oidc_metadata_url,
+        client_kwargs={"scope": s.scope, "code_challenge_method": "S256", "timeout": 10},
+    )
+    return oauth
 
 
-def build_logout_url(s: Settings, id_token: str | None) -> str:
-    params = {"client_id": s.client_id, "post_logout_redirect_uri": f"{s.public_url}/"}
-    if id_token:
-        params["id_token_hint"] = id_token
-    return f"{s.end_session_url}?{urlencode(params)}"
-
-
-async def _token_request(http: httpx.AsyncClient, s: Settings, data: dict) -> dict:
-    # Client authentication with a secret (local). In Azure: a certificate or a
-    # managed identity via a federated identity credential.
-    resp = await http.post(s.token_url, data=data, auth=(s.client_id, s.client_secret))
-    if resp.status_code != 200:
-        raise OidcError(f"Token endpoint returned {resp.status_code}: {resp.text[:200]}")
-    body = resp.json()
+def session_tokens(token: dict, previous: dict | None = None) -> dict:
+    """Reduce an Authlib token response to what the session store keeps."""
+    previous = previous or {}
     return {
-        "access_token": body["access_token"],
-        "refresh_token": body.get("refresh_token"),
-        "id_token": body.get("id_token"),
-        "access_expires_at": int(time.time()) + int(body.get("expires_in", 300)),
+        "access_token": token["access_token"],
+        # Some IdPs do not return a new refresh or ID token on refresh.
+        "refresh_token": token.get("refresh_token") or previous.get("refresh_token"),
+        "id_token": token.get("id_token") or previous.get("id_token"),
+        "access_expires_at": int(token.get("expires_at") or time.time() + 300),
     }
 
 
-async def exchange_code(http: httpx.AsyncClient, s: Settings, code: str, verifier: str) -> dict:
-    return await _token_request(
-        http,
-        s,
-        {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": s.redirect_uri,
-            "code_verifier": verifier,
-        },
-    )
-
-
-async def refresh_tokens(http: httpx.AsyncClient, s: Settings, tokens: dict) -> dict:
+async def refresh_tokens(oauth: OAuth, s: Settings, tokens: dict) -> dict:
     if not tokens.get("refresh_token"):
-        raise OidcError("No refresh token available")
-    fresh = await _token_request(
-        http, s, {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
-    )
-    # Some IdPs do not return a new refresh or ID token on refresh.
-    fresh["refresh_token"] = fresh["refresh_token"] or tokens["refresh_token"]
-    fresh["id_token"] = fresh["id_token"] or tokens.get("id_token")
-    return fresh
+        raise AuthlibBaseError(description="No refresh token available")
+    metadata = await oauth.idp.load_server_metadata()
+    async with AsyncOAuth2Client(s.client_id, s.client_secret, timeout=10) as client:
+        fresh = await client.refresh_token(
+            metadata["token_endpoint"], refresh_token=tokens["refresh_token"]
+        )
+    return session_tokens(fresh, previous=tokens)
 
 
-def validate_id_token(s: Settings, jwks: jwt.PyJWKClient, id_token: str, nonce: str) -> dict:
-    key = jwks.get_signing_key_from_jwt(id_token)
-    claims = jwt.decode(
-        id_token,
-        key.key,
-        algorithms=["RS256"],
-        audience=s.client_id,
-        issuer=s.oidc_issuer,
-        options={"require": ["exp", "iat", "sub"]},
+async def logout_url(oauth: OAuth, s: Settings, id_token: str | None) -> str:
+    result = await oauth.idp.create_logout_url(
+        post_logout_redirect_uri=f"{s.public_url}/",
+        id_token_hint=id_token,
+        client_id=s.client_id,
     )
-    if not secrets.compare_digest(claims.get("nonce", ""), nonce):
-        raise OidcError("Nonce mismatch")
-    return claims
+    return result["url"]

@@ -46,15 +46,17 @@ services:
     build: ./web
     environment:
       PUBLIC_URL: http://localhost:8100
-      OIDC_ISSUER: http://localhost:8180/realms/demo
-      OIDC_PUBLIC_BASE: http://localhost:8180/realms/demo
-      OIDC_INTERNAL_BASE: http://keycloak:8180/realms/demo
+      # Fetched via the internal hostname. Keycloak (KC_HOSTNAME_BACKCHANNEL_DYNAMIC)
+      # then returns browser endpoints on localhost and server endpoints on keycloak.
+      OIDC_METADATA_URL: http://keycloak:8180/realms/demo/.well-known/openid-configuration
       OIDC_CLIENT_ID: demo-bff
       OIDC_CLIENT_SECRET: demo-bff-secret
       API_BASE_URL: http://api:8000
       DATABASE_URL: postgresql://bff:bff@postgres:5432/bff
       # Fernet key used to encrypt tokens in Postgres (in Azure: Key Vault).
       TOKEN_ENCRYPTION_KEY: GUsaiaNppJIYpxGAwZdaM8OP9D2MwXGYlp7jU2CHpio=
+      # Signs the short-lived login cookie (state, nonce, PKCE verifier).
+      LOGIN_STATE_SECRET: dev-only-login-state-secret-change-me
       # Plain http locally. Set to "true" in ACA (https) -> cookie prefix __Host-.
       COOKIE_SECURE: "false"
     depends_on:

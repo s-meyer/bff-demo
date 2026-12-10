@@ -243,15 +243,15 @@ sequenceDiagram
     participant P as Postgres
 
     B->>W: GET /bff/login?returnUrl=/
-    W->>W: create state, nonce, PKCE verifier
-    W-->>B: 302 to Keycloak + encrypted login cookie
+    W->>W: Authlib creates state, nonce, PKCE verifier
+    W-->>B: 302 to Keycloak + signed login cookie
     B->>K: login page, user signs in
     K-->>B: 302 to /bff/callback?code=…&state=…
     B->>W: GET /bff/callback (with login cookie)
-    W->>W: check state
+    W->>W: Authlib checks state
     W->>K: POST /token (code, code_verifier, client secret)
     K-->>W: access, refresh and ID token
-    W->>W: validate ID token (signature, iss, aud, nonce)
+    W->>W: Authlib validates ID token (signature, iss, aud, exp, nonce)
     W->>P: create session (tokens encrypted)
     W-->>B: 302 to returnUrl + HttpOnly session cookie
 ```
@@ -259,8 +259,10 @@ sequenceDiagram
 - **`state`** protects the login flow against CSRF.
 - **`nonce`** binds the ID token to exactly this login request.
 - **PKCE** ensures that only whoever started the login can redeem the code.
-- The in-progress state (state, nonce, verifier, return target) is kept **encrypted in a
-  short-lived cookie** (10 minutes). No database is needed for that.
+- The in-progress state (state, nonce, verifier, return target) is kept in a **signed,
+  short-lived HttpOnly cookie** (10 minutes), via Starlette's `SessionMiddleware`, which
+  Authlib uses for this. No database is needed for that. Signed means tamper-proof, not
+  encrypted; the cookie is deleted again in the callback.
 
 #### Why PKCE even though the BFF has a client secret?
 
@@ -282,13 +284,13 @@ redeem it **themselves** at the token endpoint. PKCE additionally covers two cas
    so Keycloak rejects the exchange.
 2. **Leaked client secret.** If the secret ever leaks (in a repository, in logs, ...), an
    intercepted code is still useless without the matching verifier, which only exists
-   briefly in the encrypted login cookie.
+   briefly in the login cookie.
 
 The `nonce` also mitigates code injection to some extent, but it is checked by the client,
 which is easy to forget or get wrong. PKCE is enforced by the identity provider. That is why
 this example uses both.
 
-The cost is minimal: a few lines in `new_pkce_pair()` in
+The cost is minimal: one setting, `code_challenge_method="S256"`, in
 [`oidc.py`](web/bff/app/oidc.py). In addition, the realm requires `S256`, so Keycloak rejects
 any login without PKCE.
 
@@ -340,8 +342,11 @@ One container with two parts:
 - **SPA** (`web/spa`): Svelte 5 with Vite, without SvelteKit and without an auth library.
   Everything the SPA needs to know about authentication is in
   [`web/spa/src/bff.js`](web/spa/src/bff.js).
-- **BFF** (`web/bff`): FastAPI. The OIDC flow is deliberately written without an auth
-  framework so that every step can be followed in the code.
+- **BFF** (`web/bff`): FastAPI. The OIDC protocol (discovery, PKCE, state, nonce, code
+  exchange, ID token validation, refresh, logout URL) is handled by
+  [Authlib](https://docs.authlib.org/), since that is the security-critical part that should
+  not be hand-written. Session store, cookies, CSRF check and API proxy are BFF code: there is
+  no Python library that provides a complete BFF.
 
 BFF endpoints:
 
@@ -359,7 +364,7 @@ Code layout:
 | File | Contents |
 |---|---|
 | [`app/main.py`](web/bff/app/main.py) | endpoints, cookies, CSRF check, proxy, security headers |
-| [`app/oidc.py`](web/bff/app/oidc.py) | PKCE, authorize URL, code exchange, refresh, ID token validation |
+| [`app/oidc.py`](web/bff/app/oidc.py) | Authlib client setup, token refresh, logout URL |
 | [`app/session_store.py`](web/bff/app/session_store.py) | sessions in Postgres, encryption |
 | [`app/config.py`](web/bff/app/config.py) | configuration from environment variables |
 
@@ -418,15 +423,14 @@ restarts. Redis only pays off under very high load.
 | Variable | Example | Meaning |
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:8100` | public address of the BFF, used to build the redirect URI |
-| `OIDC_ISSUER` | `http://localhost:8180/realms/demo` | expected issuer in the ID token |
-| `OIDC_PUBLIC_BASE` | `http://localhost:8180/realms/demo` | base for endpoints the browser calls (login, logout) |
-| `OIDC_INTERNAL_BASE` | `http://keycloak:8180/realms/demo` | base for endpoints only the BFF calls (token, JWKS) |
+| `OIDC_METADATA_URL` | `http://keycloak:8180/realms/demo/.well-known/openid-configuration` | discovery document; issuer and all endpoints come from here |
 | `OIDC_CLIENT_ID` | `demo-bff` | client ID |
 | `OIDC_CLIENT_SECRET` | `demo-bff-secret` | client secret (in Azure: managed identity instead of a secret) |
 | `OIDC_SCOPE` | `openid profile email` | requested scopes (default value) |
 | `API_BASE_URL` | `http://api:8000` | internal address of the API |
 | `DATABASE_URL` | `postgresql://bff:bff@postgres:5432/bff` | Postgres connection |
-| `TOKEN_ENCRYPTION_KEY` | 32 bytes, URL-safe Base64 | Fernet key for tokens and the login cookie |
+| `TOKEN_ENCRYPTION_KEY` | 32 bytes, URL-safe Base64 | Fernet key for the tokens in Postgres |
+| `LOGIN_STATE_SECRET` | random string | signing key for the short-lived login cookie |
 | `COOKIE_SECURE` | `false` | `true` with HTTPS: sets `Secure` and the `__Host-` prefix |
 | `SESSION_LIFETIME_SECONDS` | `28800` | maximum session duration (default: 8 hours) |
 | `STATIC_DIR` | `/app/static` | directory containing the built SPA |
@@ -554,7 +558,7 @@ as static files.
     │   ├── uv.lock
     │   └── app/
     │       ├── main.py         endpoints, cookies, proxy, security headers
-    │       ├── oidc.py         code flow with PKCE, refresh, ID token validation
+    │       ├── oidc.py         Authlib setup (code flow with PKCE), refresh, logout URL
     │       ├── session_store.py  sessions in Postgres
     │       └── config.py       configuration
     └── spa/
@@ -586,8 +590,9 @@ realm.
 
 **"Login failed" after the redirect back**
 Usually the issuer does not match. Check the logs:
-`docker compose -p bff-demo logs web`. `OIDC_ISSUER` must exactly match the `iss` in the
-token, i.e. the address under which the browser reaches Keycloak.
+`docker compose -p bff-demo logs web`. The `issuer` in the discovery document must exactly
+match the `iss` in the token, i.e. the address under which the browser reaches Keycloak
+(`KC_HOSTNAME`).
 
 **"Login expired, please try again"**
 More than 10 minutes passed between clicking sign in and the redirect back, or the login
@@ -625,11 +630,8 @@ Steps:
      it and requests tokens for its own scope. Two separate registrations only pay off once
      other clients use the API.
 2. **Configure the BFF**
-   - `OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`
-   - The endpoints are listed in the discovery document
-     `https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration`.
-     `config.py` currently contains Keycloak paths, which need to be adapted or read from the
-     discovery document.
+   - `OIDC_METADATA_URL=https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration`
+     (no code change needed: Authlib reads all endpoints from it).
    - `OIDC_SCOPE="openid profile email offline_access api://<client-id>/access_as_user"`
    - `COOKIE_SECURE=true`
 3. **Configure the API**
@@ -640,10 +642,11 @@ Steps:
 4. **Without a client secret**
    Attach a user-assigned managed identity to the `web` app and register it as a federated
    identity credential on the app registration. The BFF then authenticates with a token of the
-   managed identity instead of a secret. MSAL Python is a good fit here since it supports this
-   setup.
+   managed identity instead of a secret. With Authlib, the managed identity token has to be
+   sent as `client_assertion` (a small custom client authentication method); MSAL Python
+   supports this setup out of the box.
 5. **Secrets**
-   Load `TOKEN_ENCRYPTION_KEY` and the database credentials from Key Vault, ideally also
+   Load `TOKEN_ENCRYPTION_KEY`, `LOGIN_STATE_SECRET` and the database credentials from Key Vault, ideally also
    signing in to the database via Entra ID instead of a password.
 
 ---
@@ -670,6 +673,7 @@ To keep the example easy to follow, some things required in production are missi
 - [OAuth 2.0 for Browser-Based Applications (IETF)](https://datatracker.ietf.org/doc/draft-ietf-oauth-browser-based-apps/)
 - [OAuth 2.0 Security Best Current Practice (RFC 9700)](https://www.rfc-editor.org/rfc/rfc9700)
 - [PKCE (RFC 7636)](https://www.rfc-editor.org/rfc/rfc7636)
+- [Authlib: OAuth client for Starlette/FastAPI](https://docs.authlib.org/en/latest/client/starlette.html)
 - [uv: using uv in Docker](https://docs.astral.sh/uv/guides/integration/docker/)
 - [ruff: rules](https://docs.astral.sh/ruff/rules/)
 - [Keycloak: configuring the hostname](https://www.keycloak.org/server/hostname)

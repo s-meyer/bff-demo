@@ -14,18 +14,16 @@ Endpoints:
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
-import secrets
 import time
 
-import httpx
-import jwt
-from cryptography.fernet import Fernet, InvalidToken
+import httpx2
+from authlib.integrations.base_client import MismatchingStateError
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
 
 from . import oidc
 from .config import load_settings
@@ -36,8 +34,7 @@ settings = load_settings()
 store = SessionStore(
     settings.database_url, settings.token_encryption_key, settings.session_lifetime_seconds
 )
-fernet = Fernet(settings.token_encryption_key)
-jwks = jwt.PyJWKClient(settings.jwks_url, cache_keys=True)
+oauth = oidc.create_oauth(settings)
 
 LOGIN_TTL_SECONDS = 600
 REFRESH_SKEW_SECONDS = 30
@@ -58,7 +55,7 @@ async def _cleanup_loop() -> None:
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     await store.open()
-    app.state.http = httpx.AsyncClient(timeout=10)
+    app.state.http = httpx2.AsyncClient(timeout=10)
     cleanup = asyncio.create_task(_cleanup_loop())
     yield
     cleanup.cancel()
@@ -67,6 +64,22 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Demo BFF", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+# Authlib keeps the in-progress login (state, nonce, PKCE verifier) in request.session.
+# Starlette stores it in a signed, short-lived HttpOnly cookie that exists only between
+# /bff/login and /bff/callback. Signed means tamper-proof, not encrypted: the browser
+# could decode it, but scripts cannot read it and it is useless without the code.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.login_state_secret,
+    session_cookie=settings.login_cookie,
+    max_age=LOGIN_TTL_SECONDS,
+    path="/",
+    # Lax instead of Strict: the cookie must be sent when the IdP redirects back
+    # (a navigation coming from another site).
+    same_site="lax",
+    https_only=settings.cookie_secure,
+)
 
 
 @app.middleware("http")
@@ -92,8 +105,7 @@ def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None
         path="/",
         httponly=True,
         secure=settings.cookie_secure,
-        # Lax instead of Strict: the login cookie must be sent when the IdP redirects
-        # back (a navigation coming from another site).
+        # Lax keeps the demo simple; the BFF RFC recommends Strict for the session cookie.
         samesite="lax",
     )
 
@@ -130,9 +142,9 @@ async def _fresh_access_token(request: Request, session: Session) -> str | None:
     if tokens["access_expires_at"] - REFRESH_SKEW_SECONDS > time.time():
         return tokens["access_token"]
     try:
-        tokens = await oidc.refresh_tokens(request.app.state.http, settings, tokens)
-    except oidc.OidcError:
-        log.info("Token refresh failed, ending session")
+        tokens = await oidc.refresh_tokens(oauth, settings, tokens)
+    except oidc.OIDC_ERRORS as exc:
+        log.info("Token refresh failed, ending session: %s", exc)
         await store.delete(session.id)
         return None
     await store.update_tokens(session.id, tokens)
@@ -140,65 +152,40 @@ async def _fresh_access_token(request: Request, session: Session) -> str | None:
 
 
 @app.get("/bff/login")
-async def login(returnUrl: str | None = None) -> Response:
-    state = secrets.token_urlsafe(32)
-    nonce = secrets.token_urlsafe(32)
-    verifier, challenge = oidc.new_pkce_pair()
-    # The in-progress login state is kept encrypted in a short-lived cookie.
-    login_state = {
-        "state": state,
-        "nonce": nonce,
-        "verifier": verifier,
-        "return_url": _safe_return_url(returnUrl),
-    }
-    response = RedirectResponse(oidc.build_authorize_url(settings, state, nonce, challenge), 302)
-    _set_cookie(
-        response,
-        settings.login_cookie,
-        fernet.encrypt(json.dumps(login_state).encode()).decode(),
-        LOGIN_TTL_SECONDS,
-    )
-    return response
+async def login(request: Request, returnUrl: str | None = None) -> Response:
+    # Authlib generates state, nonce and the PKCE pair and stores them in request.session.
+    request.session.clear()
+    request.session["return_url"] = _safe_return_url(returnUrl)
+    return await oauth.idp.authorize_redirect(request, settings.redirect_uri)
 
 
 @app.get("/bff/callback")
-async def callback(
-    request: Request,
-    code: str | None = None,
-    state: str | None = None,
-    error: str | None = None,
-) -> Response:
-    if error:
-        return PlainTextResponse(f"Login aborted: {error}", status_code=400)
-    raw = request.cookies.get(settings.login_cookie)
-    if not raw or not code or not state:
-        return PlainTextResponse("Invalid login callback", status_code=400)
+async def callback(request: Request) -> Response:
+    return_url = request.session.pop("return_url", "/")
     try:
-        login_state = json.loads(fernet.decrypt(raw.encode(), ttl=LOGIN_TTL_SECONDS))
-    except InvalidToken:
+        # Checks state, exchanges the code (with client secret and PKCE verifier) and
+        # validates the ID token (signature, iss, aud, exp, nonce).
+        token = await oauth.idp.authorize_access_token(request)
+    except MismatchingStateError:
         return PlainTextResponse("Login expired, please try again", status_code=400)
-    if not secrets.compare_digest(login_state["state"], state):
-        return PlainTextResponse("State mismatch", status_code=400)
-
-    try:
-        tokens = await oidc.exchange_code(
-            request.app.state.http, settings, code, login_state["verifier"]
-        )
-        claims = oidc.validate_id_token(settings, jwks, tokens["id_token"], login_state["nonce"])
-    except (oidc.OidcError, jwt.PyJWTError) as exc:
+    except oidc.OIDC_ERRORS as exc:
         log.warning("Login failed: %s", exc)
         return PlainTextResponse("Login failed", status_code=400)
+    finally:
+        request.session.clear()
 
+    claims = token.get("userinfo")
+    if not claims:
+        return PlainTextResponse("Login failed", status_code=400)
     user = {
         "sub": claims["sub"],
         "name": claims.get("name") or claims.get("preferred_username"),
         "email": claims.get("email"),
     }
-    session_id = await store.create(user, tokens)
+    session_id = await store.create(user, oidc.session_tokens(token))
 
-    response = RedirectResponse(login_state["return_url"], 302)
+    response = RedirectResponse(return_url, 302)
     _set_cookie(response, settings.session_cookie, session_id, settings.session_lifetime_seconds)
-    _delete_cookie(response, settings.login_cookie)
     return response
 
 
@@ -217,7 +204,7 @@ async def logout(request: Request) -> Response:
     id_token = session.tokens.get("id_token") if session else None
     if session:
         await store.delete(session.id)
-    response = JSONResponse({"logoutUrl": oidc.build_logout_url(settings, id_token)})
+    response = JSONResponse({"logoutUrl": await oidc.logout_url(oauth, settings, id_token)})
     _delete_cookie(response, settings.session_cookie)
     return response
 
