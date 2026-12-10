@@ -105,14 +105,16 @@ def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None
         path="/",
         httponly=True,
         secure=settings.cookie_secure,
-        # Lax keeps the demo simple; the BFF RFC recommends Strict for the session cookie.
-        samesite="lax",
+        # Strict, as RFC 10017 recommends: the session cookie is only needed for fetch
+        # calls from the SPA itself, which are same-site even right after the IdP
+        # redirect. Only the login cookie has to be Lax (see SessionMiddleware above).
+        samesite="strict",
     )
 
 
 def _delete_cookie(response: Response, name: str) -> None:
     response.delete_cookie(
-        name, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax"
+        name, path="/", httponly=True, secure=settings.cookie_secure, samesite="strict"
     )
 
 
@@ -137,16 +139,21 @@ async def _current_session(request: Request) -> Session | None:
     return await store.get(session_id)
 
 
-async def _fresh_access_token(request: Request, session: Session) -> str | None:
+async def _fresh_access_token(session: Session) -> str | None:
+    """Return a valid access token, or None if the session can no longer be used."""
     tokens = session.tokens
     if tokens["access_expires_at"] - REFRESH_SKEW_SECONDS > time.time():
         return tokens["access_token"]
     try:
-        tokens = await oidc.refresh_tokens(oauth, settings, tokens)
-    except oidc.OIDC_ERRORS as exc:
-        log.info("Token refresh failed, ending session: %s", exc)
+        tokens = await oidc.refresh_tokens(oauth, tokens)
+    except oidc.IDP_REJECTED as exc:
+        log.info("Token refresh rejected, ending session: %s", exc)
         await store.delete(session.id)
         return None
+    except oidc.IDP_UNAVAILABLE as exc:
+        # Keep the session: an IdP outage must not sign out every user.
+        log.warning("Token refresh failed, IdP unavailable: %r", exc)
+        raise HTTPException(status_code=503, detail="Identity provider unavailable") from exc
     await store.update_tokens(session.id, tokens)
     return tokens["access_token"]
 
@@ -215,7 +222,7 @@ async def api_proxy(path: str, request: Request) -> Response:
     session = await _current_session(request)
     if session is None:
         raise HTTPException(status_code=401, detail="Not signed in")
-    access_token = await _fresh_access_token(request, session)
+    access_token = await _fresh_access_token(session)
     if access_token is None:
         response = JSONResponse({"detail": "Session expired"}, status_code=401)
         _delete_cookie(response, settings.session_cookie)
@@ -226,13 +233,17 @@ async def api_proxy(path: str, request: Request) -> Response:
         if name in request.headers:
             headers[name] = request.headers[name]
 
-    upstream = await request.app.state.http.request(
-        request.method,
-        f"{settings.api_base_url}/{path}",
-        params=request.query_params,
-        content=await request.body(),
-        headers=headers,
-    )
+    try:
+        upstream = await request.app.state.http.request(
+            request.method,
+            f"{settings.api_base_url}/{path}",
+            params=request.query_params,
+            content=await request.body(),
+            headers=headers,
+        )
+    except httpx2.HTTPError as exc:
+        log.warning("API request failed: %r", exc)
+        raise HTTPException(status_code=502, detail="API unavailable") from exc
     return Response(
         content=upstream.content,
         status_code=upstream.status_code,

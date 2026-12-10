@@ -13,13 +13,15 @@ import time
 
 import httpx2
 from authlib.common.errors import AuthlibBaseError
-from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.starlette_client import OAuth
 
 from .config import Settings
 
-# Errors that mean "the IdP rejected the request or was unreachable".
-OIDC_ERRORS = (AuthlibBaseError, httpx2.HTTPError)
+# The IdP answered with an OAuth error (e.g. invalid_grant): the grant is no longer valid.
+IDP_REJECTED = AuthlibBaseError
+# The IdP was unreachable or answered with a server error: a later retry may succeed.
+IDP_UNAVAILABLE = httpx2.HTTPError
+OIDC_ERRORS = (IDP_REJECTED, IDP_UNAVAILABLE)
 
 
 def create_oauth(s: Settings) -> OAuth:
@@ -48,14 +50,17 @@ def session_tokens(token: dict, previous: dict | None = None) -> dict:
     }
 
 
-async def refresh_tokens(oauth: OAuth, s: Settings, tokens: dict) -> dict:
+async def refresh_tokens(oauth: OAuth, tokens: dict) -> dict:
+    """Refresh grant with the registered client (same endpoint, secret and timeout).
+
+    Raises IDP_REJECTED if the refresh token is invalid, IDP_UNAVAILABLE if the IdP
+    cannot be reached or fails with a server error.
+    """
     if not tokens.get("refresh_token"):
         raise AuthlibBaseError(description="No refresh token available")
-    metadata = await oauth.idp.load_server_metadata()
-    async with AsyncOAuth2Client(s.client_id, s.client_secret, timeout=10) as client:
-        fresh = await client.refresh_token(
-            metadata["token_endpoint"], refresh_token=tokens["refresh_token"]
-        )
+    fresh = await oauth.idp.fetch_access_token(
+        grant_type="refresh_token", refresh_token=tokens["refresh_token"]
+    )
     return session_tokens(fresh, previous=tokens)
 
 

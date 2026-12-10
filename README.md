@@ -165,7 +165,7 @@ flowchart LR
 Key properties:
 
 - **Same origin:** SPA and BFF run in the same container under the same origin. There is no
-  CORS, and the session cookie can use `SameSite=Lax`.
+  CORS, and the session cookie can use `SameSite=Strict`.
 - **Single entry point:** the API cannot be reached from outside, only through the BFF.
 - **Zero trust:** the API does not blindly trust the BFF but validates every token itself.
 
@@ -319,9 +319,11 @@ sequenceDiagram
     W-->>B: 200 + JSON
 ```
 
-The SPA never notices the token refresh. If the refresh fails (e.g. because the Keycloak
-session has expired), the BFF deletes the session and responds with `401`. The SPA then shows
-the sign-in button again.
+The SPA never notices the token refresh. If Keycloak rejects the refresh (e.g. because the
+Keycloak session has expired), the BFF deletes the session and responds with `401`. The SPA
+then shows the sign-in button again. If Keycloak is unreachable or fails with a server error,
+the BFF keeps the session and responds with `503`, so a short IdP outage does not sign anyone
+out. If the API itself is unreachable, the BFF responds with `502`.
 
 ### Logout
 
@@ -457,7 +459,7 @@ python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).de
 |---|---|---|
 | No tokens in the browser | tokens only in the BFF and encrypted in Postgres | token theft via XSS |
 | `HttpOnly` cookie | session cookie unreadable for JavaScript | session theft via XSS |
-| `SameSite=Lax` | cookie is not sent on cross-site requests (except navigations) | CSRF |
+| `SameSite=Strict` (session cookie) | cookie is never sent on cross-site requests; only the short-lived login cookie is `Lax`, because the IdP redirect back to `/bff/callback` is a cross-site navigation | CSRF |
 | Required header `X-CSRF: 1` | other sites cannot set custom headers without a CORS grant | CSRF, including top-level navigations |
 | `Secure` + `__Host-` (with HTTPS) | cookie only over HTTPS and only for this exact host | eavesdropping, cookie injection via subdomains |
 | PKCE, `state`, `nonce` | standard protection of the code flow | code interception, login CSRF, replay |
@@ -670,7 +672,7 @@ To keep the example easy to follow, some things required in production are missi
 
 ## Further reading
 
-- [OAuth 2.0 for Browser-Based Applications (IETF)](https://datatracker.ietf.org/doc/draft-ietf-oauth-browser-based-apps/)
+- [OAuth 2.0 for Browser-Based Applications (RFC 10017, BCP 212)](https://www.rfc-editor.org/rfc/rfc10017)
 - [OAuth 2.0 Security Best Current Practice (RFC 9700)](https://www.rfc-editor.org/rfc/rfc9700)
 - [PKCE (RFC 7636)](https://www.rfc-editor.org/rfc/rfc7636)
 - [Authlib: OAuth client for Starlette/FastAPI](https://docs.authlib.org/en/latest/client/starlette.html)
