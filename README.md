@@ -11,6 +11,9 @@ token itself.
 The setup is designed to map as directly as possible onto **Azure Container Apps (ACA)** with
 **Entra ID** later on. Locally, **Keycloak** plays the role of the identity provider.
 
+New to the pattern? [docs/authentication-flow.md](docs/authentication-flow.md) walks through
+the whole flow step by step, in plain words and with the matching code snippets.
+
 ---
 
 ## Contents
@@ -231,6 +234,9 @@ storage, not in cookies (as far as JavaScript can see) and not in any network re
 ---
 
 ## Flows in detail
+
+The diagrams below give the overview. For a step-by-step explanation with code snippets, see
+[docs/authentication-flow.md](docs/authentication-flow.md).
 
 ### Login (authorization code flow with PKCE)
 
@@ -546,6 +552,8 @@ as static files.
 .
 ├── docker-compose.yml          all services, ports, environment variables
 ├── ruff.toml                   shared ruff configuration
+├── docs/
+│   └── authentication-flow.md  step-by-step walkthrough of the flow with code snippets
 ├── keycloak/
 │   └── realm-demo.json         realm, client demo-bff, test user alice
 ├── api/
