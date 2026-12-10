@@ -49,6 +49,49 @@ allowed, can terminate sessions centrally and can log every access.
 The IETF document *OAuth 2.0 for Browser-Based Applications* describes the BFF as the most
 secure of the three options.
 
+### Why a separate BFF instead of authentication inside the API?
+
+The API could perform the same flow itself: sign the user in, keep the tokens server-side and
+give the browser only an `HttpOnly` cookie. The API would then *be* the BFF. **In terms of
+token protection this is just as secure**, because the browser still holds nothing an attacker
+could steal.
+
+A separate BFF adds security through **defense in depth**. The term comes from military
+strategy and describes a security design with several independent layers of protection,
+instead of relying on a single one. If one layer fails (because of a bug, a misconfiguration
+or a new attack), the next layer still stops or at least limits the attack. No single layer
+has to be perfect.
+
+In this example, the layers are:
+
+1. **Network:** the API is only reachable internally, the BFF is the only entry point.
+2. **Session:** the BFF only accepts requests with a valid session cookie and the CSRF header.
+3. **Token:** the API validates every access token itself (signature, issuer, audience,
+   expiry), even for requests coming from the BFF.
+4. **Browser:** a strict Content Security Policy makes XSS harder in the first place.
+
+Compared with authentication inside the API:
+
+| | API handles authentication itself | Separate BFF (this example) |
+|---|---|---|
+| Reachable from the internet | the entire API including all business logic | only the BFF: login, session and proxy |
+| Protection layers | one (cookie session) | two (session in the BFF and JWT validation in the API) |
+| Impact of a vulnerability in the API | directly exploitable from the internet | an attacker first has to get through the BFF |
+| Where tokens, client secret and encryption key live | in the same process as the business logic | only in the small BFF; the API knows no secrets |
+| CSRF protection | every API endpoint has to take care of it | handled centrally in the BFF |
+| Other clients (mobile app, services) | need a second authentication mechanism (bearer tokens) | use the API directly with JWTs |
+
+The most important point is the **attack surface**. The business logic is usually the largest
+and most frequently changed part of the code, and that is where most vulnerabilities appear.
+With a separate BFF it is not directly reachable, and the component holding secrets and tokens
+is small and rarely changes.
+
+To be fair, the difference is **moderate, not fundamental**. A single API with a proper
+session cookie, same origin and CSRF protection is a solid and common design (the classic
+server-rendered web app or monolith works this way). A separate BFF pays off mainly when there
+are several APIs, when the API also serves other clients, or when two independent security
+layers are explicitly wanted. The price is one more component to build and operate.
+
 ---
 
 ## Architecture
